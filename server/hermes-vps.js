@@ -59,12 +59,12 @@ function extractJsonItems(text) {
 export async function runReferentielSearchVps(query) {
   const prompt = `${query}
 
-Cherche les produits Pokemon TCG disponibles en France. Pour chaque produit trouvé, donne le nom officiel français, la référence EAN si disponible, et la catégorie (Booster, ETB, Display, Coffret, Tin, Bundle, Accessoire).
+Cherche les produits Pokemon TCG disponibles en France. Pour chaque produit trouvé, donne le nom officiel français, la référence EAN si disponible, la catégorie (Booster, ETB, Display, Coffret, Tin, Bundle, Accessoire), et l'origine (le site où tu as validé le produit : URL ou nom de domaine, ex. pokemon.com, cardmarket.com).
 
 Réponds UNIQUEMENT avec un tableau JSON valide, sans texte autour:
-[{"nom":"...","reference":"EAN ou null","categorie":"..."}]
+[{"nom":"...","reference":"EAN ou null","categorie":"...","origine":"site validé ou null"}]
 
-Vise minimum 20 produits. Ne jamais inventer un EAN.`
+Vise minimum 20 produits. Ne jamais inventer un EAN. L'origine doit être le vrai site d'où provient l'info, pas "hermes".`
 
   const text = await runOneshot(prompt, { timeoutMs: 240000 })
   const items = extractJsonItems(text)
@@ -75,10 +75,10 @@ Vise minimum 20 produits. Ne jamais inventer un EAN.`
     if (!item.nom || !item.categorie) continue
     try {
       const r = await pool.query(
-        `INSERT INTO referentiel (nom, reference, categorie, source)
-         VALUES ($1, $2, $3, 'hermes-vps')
+        `INSERT INTO referentiel (nom, reference, categorie, source, origine)
+         VALUES ($1, $2, $3, 'hermes-vps', $4)
          ON CONFLICT (nom) DO NOTHING RETURNING *`,
-        [item.nom.trim(), item.reference || null, item.categorie || null]
+        [item.nom.trim(), item.reference || null, item.categorie || null, item.origine || null]
       )
       if (r.rows.length > 0) added.push(r.rows[0])
       else skipped.push(item.nom)

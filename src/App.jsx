@@ -6,6 +6,7 @@ import AuthPage from './AuthPage.jsx'
 import BoursePage from './BoursePage.jsx'
 import PublierAnnoncePage from './PublierAnnoncePage.jsx'
 import CataloguePage from './CataloguePage.jsx'
+import PlusValuePage from './PlusValuePage.jsx'
 import { API } from './api.js'
 
 const TYPE_COLORS = {
@@ -194,6 +195,7 @@ const NAV = [
   { id: 'pokedex', label: 'Pokédex' },
   { id: 'bourse', label: 'Bourse' },
   { id: 'items', label: 'Ma Collection' },
+  { id: 'plus-value', label: 'Plus-value' },
   { id: 'add', label: 'Ajouter' },
   { id: 'catalogue', label: 'Catalogue' },
   { id: 'referentiel', label: 'Référentiel IA' },
@@ -375,6 +377,7 @@ export default function App() {
         )}
 
         {page === 'items' && <ItemsPage token={token} user={user} onLogin={() => navigate('auth')} />}
+        {page === 'plus-value' && <PlusValuePage token={token} user={user} onLogin={() => navigate('auth')} />}
         {page === 'add' && <AddItemPage token={token} user={user} onItemAdded={() => navigate('items')} onLogin={() => navigate('auth')} />}
         {page === 'catalogue' && <CataloguePage token={token} user={user} onLogin={() => navigate('auth')} />}
         {page === 'referentiel' && <ReferentielPage />}

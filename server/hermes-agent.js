@@ -142,15 +142,17 @@ export async function runReferentielSearch(query) {
   for (const item of items) {
     if (!item.nom || !item.categorie) continue
     try {
+      const origine = Array.isArray(item.sources) ? item.sources.join(', ') : (item.origine || null)
       const r = await pool.query(
-        `INSERT INTO referentiel (nom, reference, categorie, source, annee, image_url)
-         VALUES ($1, $2, $3, 'hermes-ssh', $4, $5)
+        `INSERT INTO referentiel (nom, reference, categorie, source, origine, annee, image_url)
+         VALUES ($1, $2, $3, 'hermes-ssh', $4, $5, $6)
          ON CONFLICT (nom) DO UPDATE SET
            annee      = COALESCE(EXCLUDED.annee,      referentiel.annee),
            image_url  = COALESCE(EXCLUDED.image_url,  referentiel.image_url),
+           origine    = COALESCE(EXCLUDED.origine,    referentiel.origine),
            source     = 'hermes-ssh'
          RETURNING *`,
-        [item.nom.trim(), item.reference || null, item.categorie, item.annee || null, item.image_url || null]
+        [item.nom.trim(), item.reference || null, item.categorie, origine, item.annee || null, item.image_url || null]
       )
       if (r.rows.length > 0) added.push(r.rows[0])
       else skipped.push(item.nom)

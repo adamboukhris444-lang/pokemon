@@ -12,6 +12,14 @@ const ETB_SERIES = new Set(['sm', 'swsh', 'sv', 'me'])
 const MIN_CARDS_DISPLAY = 50   // au moins 50 cartes (total) pour un Display
 const MIN_CARDS_ETB = 100      // au moins 100 cartes (total) pour un ETB
 
+// Sets exclus des Displays (ETB uniquement ou sets spéciaux)
+const DISPLAY_EXCLUDE = new Set(['sm115', 'sma'])
+// Sets forcés en ETB même si leur nombre de cartes < MIN_CARDS_ETB
+// sm7.5 (Majesté des Dragons, 78 cartes) a bien eu un ETB malgré sa petite taille
+const ETB_FORCE = new Set(['sm115', 'sm3.5', 'sm7.5', 'cel25', 'swsh10.5'])
+// Sets exclus des ETB (pas d'ETB sorti en France pour ces sets)
+const ETB_EXCLUDE = new Set(['sm1', 'sm2', 'sm3', 'sm4'])
+
 function getSeriesId(setId) {
   const m = setId.match(/^([a-zA-Z]+)/)
   return m ? m[1].toLowerCase() : ''
@@ -39,12 +47,12 @@ async function main() {
   // Filtre 1 : série internationale reconnue + nombre de cartes minimum
   const forDisplay = allSets.filter(s => {
     const serie = getSeriesId(s.id)
-    return VALID_SERIES.has(serie) && totalCards(s) >= MIN_CARDS_DISPLAY && !s.id.includes('.5')
+    return VALID_SERIES.has(serie) && totalCards(s) >= MIN_CARDS_DISPLAY && !s.id.includes('.5') && !DISPLAY_EXCLUDE.has(s.id)
   })
 
   const forETB = allSets.filter(s => {
     const serie = getSeriesId(s.id)
-    return ETB_SERIES.has(serie) && totalCards(s) >= MIN_CARDS_ETB
+    return !ETB_EXCLUDE.has(s.id) && (ETB_FORCE.has(s.id) || (ETB_SERIES.has(serie) && totalCards(s) >= MIN_CARDS_ETB))
   })
 
   console.log(`Displays retenus : ${forDisplay.length} | ETB retenus : ${forETB.length}`)
@@ -74,10 +82,10 @@ async function main() {
     const dateSortie = d.releaseDate || null
     const logoUrl = d.logo ? `${d.logo}.png` : null
     await pool.query(
-      `INSERT INTO referentiel (nom, categorie, source, annee, date_sortie, image_url)
-       VALUES ($1, 'Display', 'tcgdex-seed', $2, $3, $4)
-       ON CONFLICT (nom) DO UPDATE SET annee = COALESCE($2, referentiel.annee), date_sortie = COALESCE($3, referentiel.date_sortie), image_url = COALESCE($4, referentiel.image_url)`,
-      [`Display — ${d.name}`, year, dateSortie, logoUrl]
+      `INSERT INTO referentiel (nom, categorie, source, origine, annee, date_sortie, image_url, tcg_set_id)
+       VALUES ($1, 'Display', 'tcgdex-seed', 'tcgdex.dev', $2, $3, $4, $5)
+       ON CONFLICT (nom) DO UPDATE SET annee = $2, date_sortie = $3, image_url = $4, tcg_set_id = $5, origine = 'tcgdex.dev'`,
+      [`Display — ${d.name}`, year, dateSortie, logoUrl, s.id]
     )
     cntDisplay++
   }
@@ -90,10 +98,10 @@ async function main() {
     const dateSortie = d.releaseDate || null
     const logoUrl = d.logo ? `${d.logo}.png` : null
     await pool.query(
-      `INSERT INTO referentiel (nom, categorie, source, annee, date_sortie, image_url)
-       VALUES ($1, 'ETB', 'tcgdex-seed', $2, $3, $4)
-       ON CONFLICT (nom) DO UPDATE SET annee = COALESCE($2, referentiel.annee), date_sortie = COALESCE($3, referentiel.date_sortie), image_url = COALESCE($4, referentiel.image_url)`,
-      [`ETB — ${d.name}`, year, dateSortie, logoUrl]
+      `INSERT INTO referentiel (nom, categorie, source, origine, annee, date_sortie, image_url, tcg_set_id)
+       VALUES ($1, 'ETB', 'tcgdex-seed', 'tcgdex.dev', $2, $3, $4, $5)
+       ON CONFLICT (nom) DO UPDATE SET annee = $2, date_sortie = $3, image_url = $4, tcg_set_id = $5, origine = 'tcgdex.dev'`,
+      [`ETB — ${d.name}`, year, dateSortie, logoUrl, s.id]
     )
     cntETB++
   }

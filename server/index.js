@@ -6,6 +6,7 @@ import { OAuth2Client } from 'google-auth-library'
 import { pool } from './db.js'
 import { runReferentielSearch } from './hermes-agent.js'
 import { hashPassword, checkPassword, signToken, authMiddleware } from './auth.js'
+import { recomputeItem, StockInsuffisant } from './recompute.js'
 
 const googleOAuthClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID)
 
@@ -49,6 +50,11 @@ async function ensureTables() {
       created_at timestamptz DEFAULT now()
     );
     ALTER TABLE referentiel ADD COLUMN IF NOT EXISTS origine varchar(255);
+    ALTER TABLE referentiel ADD COLUMN IF NOT EXISTS annee integer;
+    ALTER TABLE referentiel ADD COLUMN IF NOT EXISTS date_sortie date;
+    ALTER TABLE referentiel ADD COLUMN IF NOT EXISTS image_url text;
+    ALTER TABLE referentiel ADD COLUMN IF NOT EXISTS logo_url text;
+    ALTER TABLE referentiel ADD COLUMN IF NOT EXISTS tcg_set_id varchar(50);
     ALTER TABLE IF EXISTS carte ADD COLUMN IF NOT EXISTS source varchar(50);
     ALTER TABLE IF EXISTS carte ADD COLUMN IF NOT EXISTS origine varchar(255);
     ALTER TABLE IF EXISTS carte ADD COLUMN IF NOT EXISTS updated_at timestamptz DEFAULT now();
@@ -322,7 +328,9 @@ app.get('/api/pokemon/:id/cards', async (req, res) => {
 app.get('/api/items', authMiddleware, async (req, res) => {
   try {
     const result = await pool.query(
-      'SELECT * FROM item WHERE user_id = $1 AND nom IS NOT NULL ORDER BY id ASC',
+      // quantite > 0 : les items entièrement vendus quittent la collection et
+      // ne restent visibles que dans l'onglet Plus-value.
+      'SELECT * FROM item WHERE user_id = $1 AND nom IS NOT NULL AND quantite > 0 ORDER BY id ASC',
       [req.user.id]
     )
     res.json(result.rows)
@@ -334,36 +342,248 @@ app.get('/api/items', authMiddleware, async (req, res) => {
 
 app.patch('/api/items/:id', authMiddleware, async (req, res) => {
   const id = Number(req.params.id)
-  const { cote_actuelle, quantite, image, etat, set_extension, numero_carte } = req.body
+  // prix_achat et quantite sont désormais dérivés de la table achat : ils ne
+  // sont plus modifiables ici, sous peine de contredire l'historique.
+  const { cote_actuelle, image, etat, set_extension, numero_carte } = req.body
 
-  if ([cote_actuelle, quantite, image, etat, set_extension, numero_carte].every((v) => v === undefined)) {
+  if ([cote_actuelle, image, etat, set_extension, numero_carte].every((v) => v === undefined)) {
     return res.status(400).json({ error: 'Au moins un champ est obligatoire.' })
   }
 
   try {
+    // `user_id` est indispensable dans chaque WHERE : sans lui, tout utilisateur
+    // authentifié pourrait modifier l'item d'un autre en devinant son id.
+    const owner = req.user.id
     let result
     if (cote_actuelle !== undefined) {
       result = await pool.query(
         `UPDATE item SET cote_actuelle = $1, cote_updated_at = now(), cote_source = 'manuel'
-         WHERE id = $2 RETURNING *`,
-        [cote_actuelle, id]
+         WHERE id = $2 AND user_id = $3 RETURNING *`,
+        [cote_actuelle, id, owner]
       )
-    } else if (quantite !== undefined) {
-      result = await pool.query(`UPDATE item SET quantite = $1 WHERE id = $2 RETURNING *`, [quantite, id])
     } else if (image !== undefined) {
-      result = await pool.query(`UPDATE item SET image = $1 WHERE id = $2 RETURNING *`, [image, id])
+      result = await pool.query(`UPDATE item SET image = $1 WHERE id = $2 AND user_id = $3 RETURNING *`, [image, id, owner])
     } else if (etat !== undefined) {
-      result = await pool.query(`UPDATE item SET etat = $1 WHERE id = $2 RETURNING *`, [etat, id])
+      result = await pool.query(`UPDATE item SET etat = $1 WHERE id = $2 AND user_id = $3 RETURNING *`, [etat, id, owner])
     } else if (set_extension !== undefined) {
-      result = await pool.query(`UPDATE item SET set_extension = $1 WHERE id = $2 RETURNING *`, [set_extension, id])
+      result = await pool.query(`UPDATE item SET set_extension = $1 WHERE id = $2 AND user_id = $3 RETURNING *`, [set_extension, id, owner])
     } else {
-      result = await pool.query(`UPDATE item SET numero_carte = $1 WHERE id = $2 RETURNING *`, [numero_carte, id])
+      result = await pool.query(`UPDATE item SET numero_carte = $1 WHERE id = $2 AND user_id = $3 RETURNING *`, [numero_carte, id, owner])
     }
     if (result.rows.length === 0) return res.status(404).json({ error: 'Item introuvable.' })
     res.json(result.rows[0])
   } catch (err) {
     console.error(err)
     res.status(500).json({ error: 'Impossible de mettre à jour la cote.' })
+  }
+})
+
+// ─── Historique d'achat ────────────────────────────────────────────────────
+// item.quantite et item.prix_achat sont des agrégats de la table achat : somme
+// des quantités, et moyenne pondérée des prix unitaires. Ils restent stockés
+// (une vingtaine de lectures côté client en dépendent) mais ne sont écrits que
+// par cette fonction, appelée après toute mutation d'un achat.
+// Une vente antidatée peut rendre négative une séquence jusque-là valide : la
+// mutation et son recalcul doivent donc être atomiques, sans quoi une ligne
+// incohérente resterait en base après le refus.
+async function withRecompute(itemId, work) {
+  const db = await pool.connect()
+  try {
+    await db.query('BEGIN')
+    await work(db)
+    const item = await recomputeItem(itemId, db)
+    await db.query('COMMIT')
+    return item
+  } catch (err) {
+    await db.query('ROLLBACK')
+    throw err
+  } finally {
+    db.release()
+  }
+}
+
+// La propriété d'une opération découle de son item : une jointure sur user_id
+// évite qu'un compte lise ou modifie l'historique d'un autre.
+async function ownedItemId(transactionId, userId) {
+  const { rows } = await pool.query(
+    `SELECT t.item_id FROM transaction t JOIN item i ON i.id = t.item_id
+     WHERE t.id = $1 AND i.user_id = $2`,
+    [transactionId, userId]
+  )
+  return rows[0]?.item_id ?? null
+}
+
+function listTransactions(itemId) {
+  return pool.query(
+    'SELECT * FROM transaction WHERE item_id = $1 ORDER BY date_operation ASC, id ASC',
+    [itemId]
+  ).then(r => r.rows)
+}
+
+async function respondWithItem(res, itemId, status = 200) {
+  const [item, transactions] = await Promise.all([
+    pool.query('SELECT * FROM item WHERE id = $1', [itemId]).then(r => r.rows[0]),
+    listTransactions(itemId),
+  ])
+  res.status(status).json({ item, transactions })
+}
+
+function erreurStock(res) {
+  return res.status(400).json({ error: 'Stock insuffisant : cette vente dépasse ce que tu détiens à cette date.' })
+}
+
+app.get('/api/items/:id/transactions', authMiddleware, async (req, res) => {
+  const id = Number(req.params.id)
+  try {
+    const owned = await pool.query('SELECT 1 FROM item WHERE id = $1 AND user_id = $2', [id, req.user.id])
+    if (owned.rows.length === 0) return res.status(404).json({ error: 'Item introuvable.' })
+    res.json(await listTransactions(id))
+  } catch (err) {
+    console.error(err)
+    res.status(500).json({ error: 'Impossible de récupérer les opérations.' })
+  }
+})
+
+app.post('/api/items/:id/transactions', authMiddleware, async (req, res) => {
+  const id = Number(req.params.id)
+  const { date_operation, sens, quantite, prix_unitaire } = req.body
+  const s = sens === 'vente' ? 'vente' : 'achat'
+  const qty = Number(quantite) > 0 ? Math.floor(Number(quantite)) : 1
+  const prix = Number(prix_unitaire) >= 0 ? Number(prix_unitaire) : 0
+  try {
+    const owned = await pool.query('SELECT 1 FROM item WHERE id = $1 AND user_id = $2', [id, req.user.id])
+    if (owned.rows.length === 0) return res.status(404).json({ error: 'Item introuvable.' })
+    await withRecompute(id, (db) => db.query(
+      `INSERT INTO transaction (item_id, date_operation, sens, quantite, prix_unitaire)
+       VALUES ($1, COALESCE($2::date, CURRENT_DATE), $3, $4, $5)`,
+      [id, date_operation || null, s, qty, prix]
+    ))
+    await respondWithItem(res, id, 201)
+  } catch (err) {
+    if (err instanceof StockInsuffisant) return erreurStock(res)
+    console.error(err)
+    res.status(500).json({ error: 'Impossible d\'enregistrer l\'opération.' })
+  }
+})
+
+app.patch('/api/transactions/:id', authMiddleware, async (req, res) => {
+  const trId = Number(req.params.id)
+  const { date_operation, sens, quantite, prix_unitaire } = req.body
+  if ([date_operation, sens, quantite, prix_unitaire].every(v => v === undefined)) {
+    return res.status(400).json({ error: 'Au moins un champ est obligatoire.' })
+  }
+  try {
+    const itemId = await ownedItemId(trId, req.user.id)
+    if (!itemId) return res.status(404).json({ error: 'Opération introuvable.' })
+    // COALESCE : seuls les champs fournis sont modifiés, en une seule requête.
+    await withRecompute(itemId, (db) => db.query(
+      `UPDATE transaction SET
+         date_operation = COALESCE($1::date, date_operation),
+         sens           = COALESCE($2, sens),
+         quantite       = COALESCE($3::integer, quantite),
+         prix_unitaire  = COALESCE($4::numeric, prix_unitaire)
+       WHERE id = $5`,
+      [
+        date_operation ?? null,
+        sens === 'achat' || sens === 'vente' ? sens : null,
+        quantite === undefined ? null : Math.max(1, Math.floor(Number(quantite))),
+        prix_unitaire === undefined ? null : Math.max(0, Number(prix_unitaire)),
+        trId,
+      ]
+    ))
+    await respondWithItem(res, itemId)
+  } catch (err) {
+    if (err instanceof StockInsuffisant) return erreurStock(res)
+    console.error(err)
+    res.status(500).json({ error: 'Impossible de modifier l\'opération.' })
+  }
+})
+
+app.delete('/api/transactions/:id', authMiddleware, async (req, res) => {
+  const trId = Number(req.params.id)
+  try {
+    const itemId = await ownedItemId(trId, req.user.id)
+    if (!itemId) return res.status(404).json({ error: 'Opération introuvable.' })
+    // Supprimer un achat peut rendre une vente ultérieure impossible : le
+    // recalcul le détecte et la suppression est alors annulée.
+    await withRecompute(itemId, (db) => db.query('DELETE FROM transaction WHERE id = $1', [trId]))
+    await respondWithItem(res, itemId)
+  } catch (err) {
+    if (err instanceof StockInsuffisant) return erreurStock(res)
+    console.error(err)
+    res.status(500).json({ error: 'Impossible de supprimer l\'opération.' })
+  }
+})
+
+// Vue plus-value : contrairement à /api/items, inclut les items entièrement
+// vendus (quantite = 0), seul endroit où retrouver leur gain et leur historique.
+app.get('/api/plus-value', authMiddleware, async (req, res) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT id, nom, type, image, quantite, prix_achat, cote_actuelle, plus_value_realisee,
+              (cote_actuelle - prix_achat) * quantite AS plus_value_latente
+       FROM item
+       WHERE user_id = $1 AND nom IS NOT NULL
+         AND (quantite > 0 OR plus_value_realisee <> 0)
+       ORDER BY plus_value_realisee DESC, nom ASC`,
+      [req.user.id]
+    )
+    res.json(rows)
+  } catch (err) {
+    console.error(err)
+    res.status(500).json({ error: 'Impossible de calculer la plus-value.' })
+  }
+})
+
+// Ajout en un clic depuis le catalogue : prix d'achat à 0, à compléter ensuite
+// depuis la collection. Chaque clic ajoute une ligne d'achat — c'est elle qui
+// porte la quantité, item.quantite n'en étant que la somme.
+app.post('/api/items/from-catalogue', authMiddleware, async (req, res) => {
+  const { nom, type, image, set_extension, numero_carte, quantite } = req.body
+
+  if (!nom) return res.status(400).json({ error: 'Le nom est obligatoire.' })
+
+  const t = type === 'carte' ? 'carte' : 'scelle'
+  const qty = Number(quantite) > 0 ? Math.floor(Number(quantite)) : 1
+  const set = set_extension || null
+  const num = numero_carte || null
+
+  try {
+    // `IS NOT DISTINCT FROM` et non `=` : set_extension et numero_carte sont
+    // nullables, et NULL = NULL ne serait jamais vrai.
+    const existing = await pool.query(
+      `SELECT id FROM item
+       WHERE user_id = $1 AND nom = $2 AND type = $3
+         AND set_extension IS NOT DISTINCT FROM $4
+         AND numero_carte  IS NOT DISTINCT FROM $5`,
+      [req.user.id, nom, t, set, num]
+    )
+
+    const created = existing.rows.length === 0
+    let itemId
+    if (created) {
+      const inserted = await pool.query(
+        `INSERT INTO item (user_id, nom, prix_achat, cote_actuelle, image, quantite, type, set_extension, numero_carte)
+         VALUES ($1, $2, 0, 0, $3, 0, $4, $5, $6)
+         RETURNING id`,
+        [req.user.id, nom, image || null, t, set, num]
+      )
+      itemId = inserted.rows[0].id
+    } else {
+      itemId = existing.rows[0].id
+    }
+
+    // La quantité n'est plus incrémentée directement : elle découle de la somme
+    // des achats, dont voici une nouvelle ligne (prix à compléter par l'utilisateur).
+    await pool.query(
+      `INSERT INTO transaction (item_id, sens, quantite, prix_unitaire) VALUES ($1, 'achat', $2, 0)`,
+      [itemId, qty]
+    )
+    const item = await recomputeItem(itemId)
+    res.status(created ? 201 : 200).json({ item, created })
+  } catch (err) {
+    console.error(err)
+    res.status(500).json({ error: 'Impossible d\'ajouter à la collection.' })
   }
 })
 
@@ -374,18 +594,28 @@ app.post('/api/items', authMiddleware, async (req, res) => {
     return res.status(400).json({ error: 'Le nom et le prix d\'achat sont obligatoires.' })
   }
 
+  const qty = Number(quantite) > 0 ? Math.floor(Number(quantite)) : 1
+
   try {
     const result = await pool.query(
       `INSERT INTO item (user_id, nom, prix_achat, cote_actuelle, image, quantite, type, etat, set_extension, numero_carte)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
        RETURNING *`,
       [
-        req.user.id, nom, prix_achat, cote_actuelle ?? prix_achat, image ?? null, quantite ?? 1,
+        req.user.id, nom, prix_achat, cote_actuelle ?? prix_achat, image ?? null, qty,
         type === 'carte' ? 'carte' : 'scelle',
         etat || null, set_extension || null, numero_carte || null,
       ]
     )
-    res.status(201).json(result.rows[0])
+    // Le formulaire manuel saisit un prix et une quantité : ils constituent le
+    // premier achat de l'item, sans quoi son historique naîtrait vide et le
+    // recalcul ramènerait la quantité à 0.
+    const item = result.rows[0]
+    await pool.query(
+      `INSERT INTO transaction (item_id, sens, quantite, prix_unitaire) VALUES ($1, 'achat', $2, $3)`,
+      [item.id, qty, prix_achat]
+    )
+    res.status(201).json(await recomputeItem(item.id))
   } catch (err) {
     console.error(err)
     res.status(500).json({ error: 'Impossible d\'enregistrer l\'achat.' })
@@ -413,6 +643,158 @@ app.get('/api/societes-gradation', async (req, res) => {
   } catch (err) {
     console.error(err)
     res.status(500).json({ error: 'Impossible de récupérer les sociétés de gradation.' })
+  }
+})
+
+// Sets compagnons : sous-sets à fusionner automatiquement (ex: Coffre Étincelant)
+const COMPANION_SETS = {
+  '30th':     '30th-c',     // 30e Anniversaire + Collection Classique (30 réimpressions historiques)
+  'sm115':    'sma',        // Destinées Occultes + Coffre Étincelant (Shiny Vault)
+  'swsh4.5':  'swsh4.5sv',  // Destinées Radieuses + Coffre Étincelant
+  'cel25':    'cel25cc',    // Célébrations + Collection Classique (25 cartes supplémentaires)
+  'swsh9':    'swsh9tg',    // Stars Étincelantes + Galerie de Dresseurs (30 cartes TG01-TG30)
+  'swsh10':   'swsh10tg',   // Astres Radieux + Galerie de Dresseurs
+  'swsh11':   'swsh11tg',   // Origine Perdue + Galerie de Dresseurs
+  'swsh12':   'swsh12tg',   // Tempête Argentée + Galerie de Dresseurs
+  'swsh12.5': 'swsh12.5gg', // Zénith Suprême + Galerie Galaroise (70 cartes GG01-GG70)
+}
+
+// Le code TCGdex d'un set compagnon ne correspond pas toujours au code
+// pokemontcg.io (utilisé en repli quand TCGdex n'a pas d'image) : la simple
+// suppression du point échoue pour swsh12.5gg → swsh12pt5gg.
+const COMPANION_PTCGO_OVERRIDES = {
+  'swsh12.5gg': 'swsh12pt5gg',
+}
+
+const PKX_SCANS = 'https://pokecardex-scans.b-cdn.net/sets'
+
+// Corrections par set, quand les données TCGdex sont absentes ou fausses.
+const SET_OVERRIDES = {
+  // Série des 25 ans. TCGdex n'a aucun scan pour la Collection Classique et
+  // sert des scans anglais pour plusieurs cartes du set principal ; Pokécardex
+  // a les 50 en français, numérotées d'une traite sous le code CEL :
+  // 1-25 = set principal, 26-50 = Collection Classique (CC001 → 26).
+  cel25: {
+    scanFr: localId => `${PKX_SCANS}/CEL/FR/${Number(localId)}.jpg`,
+  },
+
+  // Légendes Brillantes : TCGdex n'a aucune image pour ce set (78 cartes sur
+  // 78), le code retombait donc sur pokemontcg.io, qui est anglophone.
+  // Pokécardex a les 78 en français sous le code SLE.
+  'sm3.5': {
+    scanFr: localId => `${PKX_SCANS}/SLE/FR/${Number(localId)}.jpg`,
+  },
+
+  // Majesté des Dragons : même cas, 78 cartes sans image FR chez TCGdex.
+  // Code Pokécardex : DRM. Attention, `MD` répond aussi mais couvre un set
+  // bien plus large — c'est Mystérieux Trésors, pas celui-ci.
+  'sm7.5': {
+    scanFr: localId => `${PKX_SCANS}/DRM/FR/${Number(localId)}.jpg`,
+  },
+  cel25cc: {
+    scanFr: localId => `${PKX_SCANS}/CEL/FR/${25 + Number(localId.replace(/^CC/, ''))}.jpg`,
+    names: {
+      CC005: 'Léviator Obscur',          // TCGdex FR renvoie « Pikachu Surfeur-V »
+      CC011: 'Groudon de la Team Magma', // TCGdex FR renvoie « Pikachu Surfeur-VMAX »
+    },
+  },
+
+  // Collection Classique du 30e Anniversaire : mêmes 30 réimpressions
+  // historiques que TCGdex (mêmes noms), mais TCGdex n'a aucun scan pour ce
+  // set compagnon (image absente). Pokécardex les a sous le code "30C",
+  // à la suite du set principal (159-188) — mais dans un ORDRE DIFFÉRENT de
+  // celui de TCGdex (ex. TCGdex #001 = Dracaufeu, mais c'est le n°160 chez
+  // Pokécardex, pas 159) : pas de simple décalage numérique possible ici
+  // (contrairement à cel25cc ci-dessus), table de correspondance vérifiée
+  // carte par carte (30 scans téléchargés et identifiés visuellement un par
+  // un, 19/09/2026).
+  '30th-c': {
+    scanFr: localId => `${PKX_SCANS}/30C/FR/${{
+      '001': 160, '002': 166, '003': 169, '004': 178, '005': 161,
+      '006': 167, '007': 163, '008': 183, '009': 180, '010': 171,
+      '011': 172, '012': 185, '013': 182, '014': 159, '015': 162,
+      '016': 177, '017': 181, '018': 173, '019': 174, '020': 175,
+      '021': 176, '022': 170, '023': 179, '024': 164, '025': 168,
+      '026': 186, '027': 187, '028': 184, '029': 165, '030': 188,
+    }[localId]}.jpg`,
+  },
+}
+
+function mapSetCards(setCards, ptcgoCode, BASE_URL, override) {
+  const proxy = url => `${BASE_URL}/api/img?url=${encodeURIComponent(url)}`
+  return (setCards || []).map(c => {
+    const base = { id: c.id, name: override?.names?.[c.localId] || c.name, number: c.localId }
+
+    // Scan français explicite : prioritaire, y compris sur une image TCGdex
+    // existante (celle-ci pouvant être en anglais).
+    if (override?.scanFr) {
+      const url = override.scanFr(c.localId)
+      return { ...base, image: proxy(`${url}?class=md`), imageHigh: proxy(`${url}?class=hd`) }
+    }
+    if (c.image) {
+      // Sur les sets récents, TCGdex annonce des URL françaises qui répondent
+      // 404 tant que le scan FR n'est pas publié, alors que l'anglais existe
+      // déjà (15 cartes concernées sur Nuit Noire). Le repli n'est pas testé
+      // ici — une requête par carte serait coûteuse — mais fourni au client,
+      // qui bascule dessus si l'image française échoue.
+      const en = c.image.replace('/fr/', '/en/')
+      const fallback = en !== c.image
+      return {
+        ...base,
+        image: proxy(`${c.image}/low.png`),
+        imageHigh: proxy(`${c.image}/high.png`),
+        imageFallback: fallback ? proxy(`${en}/low.png`) : null,
+        imageHighFallback: fallback ? proxy(`${en}/high.png`) : null,
+      }
+    }
+    return {
+      ...base,
+      image: proxy(`https://images.pokemontcg.io/${ptcgoCode}/${c.localId}.png`),
+      imageHigh: proxy(`https://images.pokemontcg.io/${ptcgoCode}/${c.localId}_hires.png`),
+    }
+  })
+}
+
+app.get('/api/sets/:setId/cards', async (req, res) => {
+  const { setId } = req.params
+  if (!/^[a-z0-9]+(\.[0-9]+)?[a-z]?$/.test(setId)) return res.status(400).json({ error: 'setId invalide' })
+  try {
+    const BASE_URL = process.env.VITE_API_URL || 'http://localhost:3001'
+    const r = await fetch(`https://api.tcgdex.net/v2/fr/sets/${setId}`)
+    if (!r.ok) return res.status(r.status).json({ error: 'Set introuvable' })
+    const set = await r.json()
+
+    const ptcgoCode = setId.replace('.', '')
+    let cards = mapSetCards(set.cards, ptcgoCode, BASE_URL, SET_OVERRIDES[setId])
+    let totalExtra = 0
+
+    // Fusionner le set compagnon (ex: Coffre Étincelant / Shiny Vault)
+    const companionId = COMPANION_SETS[setId]
+    if (companionId) {
+      try {
+        const rc = await fetch(`https://api.tcgdex.net/v2/fr/sets/${companionId}`)
+        if (rc.ok) {
+          const companion = await rc.json()
+          const companionPtcgo = COMPANION_PTCGO_OVERRIDES[companionId] || companionId.replace('.', '')
+          const companionCards = mapSetCards(companion.cards, companionPtcgo, BASE_URL, SET_OVERRIDES[companionId])
+          totalExtra = companion.cardCount?.total || companionCards.length
+          cards = [...cards, ...companionCards]
+        }
+      } catch {}
+    }
+
+    res.json({
+      id: set.id,
+      name: set.name,
+      logo: set.logo ? `${set.logo}.png` : null,
+      releaseDate: set.releaseDate,
+      serie: set.serie?.name || null,
+      total: (set.cardCount?.total || cards.length - totalExtra) + totalExtra,
+      cards,
+    })
+  } catch (err) {
+    console.error(err)
+    res.status(500).json({ error: 'Impossible de récupérer les cartes du set.' })
   }
 })
 

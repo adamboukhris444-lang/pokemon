@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { API } from './api.js'
 
-const ETAT_OPTIONS = ['Near Mint', 'Excellent', 'Bon état', 'Joué', 'Abîmé', 'Gradée']
+export const ETAT_OPTIONS = ['Near Mint', 'Excellent', 'Bon état', 'Joué', 'Abîmé', 'Gradée']
 const GRADE_NOTES = ['10', '9.5', '9', '8.5', '8', '7', '6', '5 et moins']
 
 const initialForm = {
