@@ -1,6 +1,38 @@
+# Dépendances et compilation
 node_modules
 dist
+
+# Secrets : ne jamais envoyer
 .env
 .env.local
+.env.*.local
+
+# Journaux et fichiers temporaires
 *.log
+*.err
+.api-locale.err
+debug.log
+temp_*.jpg
+scratchpad_cdx1.txt
+Tempsmp.json
+zz-test-*.mjs
+server/dev/_*.mjs
+__pycache__/
+
+# Base de données locale et ses sauvegardes (données des membres)
+.base-locale/
+.sauvegardes-base/
+
+# Fichiers envoyés par les membres (photos, vidéos de colis)
+uploads/
+videos-colis/
+videos-a-analyser/
+
+# Ateliers et copies de travail (lourds, pas utiles au site)
+film3d/
+captures-video/
+pub-tiktok/
+sauvegardes/
+
+# Réglages de Claude Code sur ce PC
 .claude/

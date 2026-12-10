@@ -1,7 +1,7 @@
 CREATE TABLE IF NOT EXISTS user_account (
   id serial PRIMARY KEY,
   email varchar(255) NOT NULL UNIQUE,
-  password_hash varchar(255) NOT NULL,
+  password_hash varchar(255), -- NULL pour un compte créé par la connexion Google
   pseudo varchar(50),
   created_at timestamptz DEFAULT now()
 );

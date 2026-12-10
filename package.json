@@ -1,5 +1,5 @@
 {
-  "name": "pokemon-site",
+  "name": "pokestars",
   "private": true,
   "version": "0.0.1",
   "type": "module",
@@ -9,7 +9,10 @@
     "preview": "vite preview",
     "server": "node server/index.js",
     "migrate": "node server/migrate.js",
-    "update-prices": "node server/update-prices.js"
+    "update-prices": "node server/update-prices.js",
+    "base-locale": "node server/dev/base-locale.mjs",
+    "demarrer": "node server/dev/demarrer.mjs",
+    "arreter-base": "node server/dev/arreter-base.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.104.2",
@@ -21,15 +24,19 @@
     "express": "^5.2.1",
     "google-auth-library": "^10.9.0",
     "jsonwebtoken": "^9.0.3",
+    "lenis": "^1.1.20",
     "node-ssh": "^13.2.1",
+    "nodemailer": "^7.0.13",
     "pg": "^8.21.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "tailwindcss": "^4.3.1",
+    "three": "^0.170.0",
     "undici": "^8.5.0"
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^4.3.4",
+    "embedded-postgres": "^17.5.0-beta.15",
     "vite": "^5.4.11"
   }
 }

@@ -211,7 +211,8 @@ const DUOPACK_ROWS = [
   { nom: 'Duo Pack — Artikodin de Galar, Électhor de Galar et Sulfura de Galar', set: 'swsh7', annee: 2022, date: '2022-10-24' },
 
   // --- Épée et Bouclier Tempête Argentée (swsh12) — janvier 2023 ---
-  { nom: 'Duo Pack — Artikodin, Électhor et Sulfura', set: 'swsh12', annee: 2023, date: '2023-01-06' },
+  // Boosters Tempête Argentée + Évolution Céleste, promos Artikodin, Électhor, Sulfura.
+  { nom: 'Duo Pack — Tempête Argentée et Évolution Céleste — Artikodin, Électhor et Sulfura', set: 'swsh12', annee: 2023, date: '2023-01-06' },
 
   // --- Écarlate et Violet (sv01) — octobre 2023 (3 cartes, toutes
   // rééditions du set de base sv01) ---

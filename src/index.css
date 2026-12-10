@@ -1,9 +1,28 @@
 @import "tailwindcss";
 
 @theme {
-  --color-poke-yellow: #ffde00;
+  /* Palette « Pokédex » : coque rouge, encre marine, écran bleu-gris, jaune électrique. */
+  --color-poke-yellow: #ffcb05;
   --color-poke-red: #e3350d;
-  --color-poke-dark: #222222;
+  --color-poke-dark: #14213d;
+  --color-ink: #14213d;
+  --color-ink-soft: #4a5672;
+  --color-screen: #edf1f7;
+  --color-line: #d8dfea;
+  --color-up: #12915a;
+  --color-down: #d93a3f;
+  /* Surfaces (cartes, champs) et fonds sombres (en-tête, blocs mis en avant).
+     `ink` reste la couleur du texte : en thème sombre il devient clair. */
+  --color-surface: #ffffff;
+  --color-surface-2: #f6f8fc;
+  --color-nuit: #14213d;
+  /* Texte posé sur l'accent (boutons jaunes…) : toujours sombre. */
+  --color-on-accent: #14213d;
+  /* Frais de protection acheteur : touche de jaune, assombrie sur fond clair pour rester lisible. */
+  --color-frais: #a87400;
+
+  --font-display: 'Bricolage Grotesque', 'Segoe UI', system-ui, sans-serif;
+  --font-sans: 'Figtree', 'Segoe UI', system-ui, sans-serif;
 
   --color-type-normal: #a8a77a;
   --color-type-fire: #ee8130;
@@ -25,13 +44,554 @@
   --color-type-fairy: #d685ad;
 }
 
+html { scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }
+
+/* Une grille sans colonnes déclarées (téléphone, avant le premier palier
+   md:/lg:) prend une piste « auto » qui s'élargit à la taille de son contenu
+   le plus large : panneaux et listes débordaient alors de l'écran. Une seule
+   colonne bornée à la largeur disponible ; les classes grid-cols-* (couche
+   utilities) restent prioritaires. */
+@layer base {
+  .grid { grid-template-columns: minmax(0, 1fr); }
+  .grid > * { min-width: 0; }
+  button, a, [role="button"], label { -webkit-tap-highlight-color: transparent; }
+}
+
+/* ── Système de mouvement ─────────────────────────────────────────────────
+   Quatre durées seulement. Entrée en ease-out (arrive vite, se pose
+   doucement), sortie en ease-in. Pas de rebond sur l'interface : les effets
+   expressifs sont réservés aux cartes et à l'accueil. */
+:root {
+  --motion-100: 100ms; --motion-150: 150ms; --motion-200: 200ms; --motion-300: 300ms;
+  --ease-out: cubic-bezier(.16, 1, .3, 1);
+  --ease-in: cubic-bezier(.7, 0, .84, 0);
+}
+
+/* Sur grand écran tout grandit en proportion (Tailwind est en rem) : texte,
+   espacements, miniatures. Le site restait sinon calibré pour un portable. */
+@media (min-width: 1280px) { html { font-size: 106.25%; } }
+@media (min-width: 1600px) { html { font-size: 112.5%; } }
+
+/* ── Thèmes ────────────────────────────────────────────────────────────────
+   Posés par data-theme sur <html> (ThemeProvider). Chaque thème redéfinit les
+   mêmes variables : tout le site suit sans autre changement. */
+:root[data-theme="nuit"] {
+  color-scheme: dark;
+  /* Couleurs du logo PokeStars : marine, jaune, rouge. */
+  --color-screen: #0b1426; --color-surface: #132039; --color-surface-2: #1a2b4a;
+  --color-line: #263a5e; --color-ink: #eef2fa; --color-ink-soft: #9fb0cf;
+  --color-nuit: #081021; --color-poke-dark: #eef2fa; --color-poke-yellow: #ffcb05;
+  --color-up: #3ddc97; --color-down: #ff6b57; --color-poke-red: #ff5a3c;
+  --color-frais: #ffcb05;
+}
+:root[data-theme="electrik"] {
+  --color-screen: #fbf1c4; --color-surface: #fffdf4; --color-surface-2: #fff7d6;
+  --color-line: #ecd98e; --color-ink: #2a2208; --color-ink-soft: #6e5d25;
+  --color-nuit: #2a2208; --color-poke-dark: #2a2208; --color-poke-yellow: #ffd21f;
+}
+:root[data-theme="psy"] {
+  --color-screen: #f1ebfb; --color-surface: #ffffff; --color-surface-2: #f8f4fe;
+  --color-line: #e0d5f4; --color-ink: #24133f; --color-ink-soft: #6b5a8c;
+  --color-nuit: #24133f; --color-poke-dark: #24133f; --color-poke-yellow: #ff9bcf;
+  --color-poke-red: #c2338a;
+}
+:root[data-theme="plante"] {
+  --color-screen: #e8f3ea; --color-surface: #ffffff; --color-surface-2: #f3faf4;
+  --color-line: #cde2d1; --color-ink: #12301f; --color-ink-soft: #4d6a58;
+  --color-nuit: #12301f; --color-poke-dark: #12301f; --color-poke-yellow: #a3e36a;
+  --color-poke-red: #2f8f4e;
+}
+:root[data-theme="feu"] {
+  color-scheme: dark;
+  --color-screen: #170d0a; --color-surface: #231511; --color-surface-2: #2d1b16;
+  --color-line: #45291f; --color-ink: #fbe9e1; --color-ink-soft: #c9a597;
+  --color-nuit: #0e0605; --color-poke-dark: #fbe9e1; --color-poke-yellow: #ff9a3d;
+  --color-up: #4ade80; --color-down: #ff6b6b; --color-poke-red: #ff5a2a;
+  --color-frais: #ffb347;
+}
+
 body {
   margin: 0;
-  font-family: 'Segoe UI', system-ui, sans-serif;
-  background: #f2f2f2;
-  color: var(--color-poke-dark);
+  font-family: var(--font-sans);
+  background: var(--color-screen);
+  color: var(--color-ink);
+  -webkit-font-smoothing: antialiased;
+  transition: background-color .3s ease, color .3s ease;
 }
+
+h1, h2, h3 { font-family: var(--font-display); letter-spacing: -0.02em; text-wrap: balance; }
+h1 { font-weight: 800; font-stretch: 76%; letter-spacing: -0.015em; }
+h2 { font-weight: 700; font-stretch: 84%; }
+h3 { font-stretch: 92%; }
+
+.tabular { font-variant-numeric: tabular-nums; }
+
+:focus-visible { outline: 3px solid #2a75bb; outline-offset: 2px; border-radius: 6px; }
 
 /* Masquer la scrollbar du nav header sans désactiver le scroll */
 header nav::-webkit-scrollbar { display: none; }
-header nav { scrollbar-width: none; }
+header nav, .sans-barre { scrollbar-width: none; }
+.sans-barre::-webkit-scrollbar { display: none; }
+
+@layer components {
+/* ── Boutons ─────────────────────────────────────────────────────────────── */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: .5rem;
+  padding: .625rem 1.25rem; border-radius: 999px; font-weight: 700; font-size: .9rem;
+  border: 2px solid var(--color-ink); background: var(--color-surface); color: var(--color-ink);
+  cursor: pointer; transition: transform var(--motion-150) var(--ease-out), background-color var(--motion-150) var(--ease-out), box-shadow var(--motion-150) var(--ease-out), border-color var(--motion-150) var(--ease-out), filter var(--motion-150) var(--ease-out);
+}
+.btn:hover { background: var(--color-surface-2); }
+.btn:active { transform: translateY(1px); }
+.btn:disabled { opacity: .55; cursor: not-allowed; }
+.btn-primary { background: var(--color-poke-yellow); color: var(--color-on-accent); border-color: var(--color-on-accent); box-shadow: 0 3px 0 var(--color-on-accent); }
+.btn-primary:hover { background: var(--color-poke-yellow); filter: brightness(1.07); }
+.btn-primary:active { box-shadow: 0 1px 0 var(--color-on-accent); transform: translateY(2px); }
+.btn-ink { background: var(--color-ink); color: var(--color-surface); }
+.btn-ink:hover { background: var(--color-ink); opacity: .9; }
+.btn-ghost { border-color: transparent; background: transparent; }
+.btn-ghost:hover { background: color-mix(in oklab, var(--color-ink) 7%, transparent); }
+.btn-danger { border-color: color-mix(in oklab, var(--color-down) 35%, transparent); color: var(--color-down); }
+.btn-danger:hover { background: color-mix(in oklab, var(--color-down) 8%, transparent); }
+.btn-sm { padding: .375rem .875rem; font-size: .8rem; }
+
+.field {
+  width: 100%; padding: .7rem .9rem; border-radius: 12px; font-size: 1rem;
+  border: 2px solid var(--color-line); background: var(--color-surface); color: var(--color-ink);
+  outline: none; transition: border-color .15s ease;
+}
+.field:focus { border-color: var(--color-ink); }
+
+/* Menus déroulants : flèche dessinée aux couleurs du thème (elle se retourne
+   à l'ouverture), survol et focus visibles, options aux couleurs du thème. */
+select.field {
+  appearance: none; -webkit-appearance: none;
+  padding-right: 2.75rem; cursor: pointer; font-weight: 600; text-overflow: ellipsis;
+  background-color: var(--color-surface);
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--color-ink-soft) 50%),
+    linear-gradient(135deg, var(--color-ink-soft) 50%, transparent 50%),
+    linear-gradient(var(--color-surface-2), var(--color-surface-2));
+  background-position: calc(100% - 20px) 52%, calc(100% - 14px) 52%, 100% 0;
+  background-size: 6px 6px, 6px 6px, 2.4rem 100%;
+  background-repeat: no-repeat;
+  transition: border-color .15s ease, box-shadow .2s ease, background-color .2s ease;
+}
+select.field:hover { border-color: var(--color-ink-soft); }
+select.field:focus {
+  border-color: var(--color-ink);
+  box-shadow: 0 0 0 4px color-mix(in oklab, var(--color-poke-yellow) 35%, transparent);
+  background-image:
+    linear-gradient(135deg, transparent 50%, var(--color-ink) 50%),
+    linear-gradient(45deg, var(--color-ink) 50%, transparent 50%),
+    linear-gradient(color-mix(in oklab, var(--color-poke-yellow) 30%, var(--color-surface)), color-mix(in oklab, var(--color-poke-yellow) 30%, var(--color-surface)));
+  background-position: calc(100% - 20px) 46%, calc(100% - 14px) 46%, 100% 0;
+}
+select.field:disabled { opacity: .55; cursor: not-allowed; }
+select.field option, select.field optgroup { background: var(--color-surface); color: var(--color-ink); font-weight: 500; }
+select.field optgroup { font-weight: 700; color: var(--color-ink-soft); }
+
+.panel { background: var(--color-surface); border: 1px solid var(--color-line); border-radius: 20px; transition: background-color .3s ease, border-color .3s ease;
+  box-shadow: inset 0 1px 0 color-mix(in oklab, var(--color-ink) 5%, transparent); }
+
+/* Tableaux de données : en-tête discret, lignes aérées, survol léger. */
+/* position: relative retient les éléments absolus (textes .sr-only) dans la zone
+   qui défile ; sans elle, ils élargissent toute la page. */
+.tableau { position: relative; width: 100%; border-collapse: collapse; font-size: 1rem; }
+.tableau th { text-align: left; font-weight: 600; color: var(--color-ink-soft); padding: .8rem 1rem; border-bottom: 1px solid var(--color-line); white-space: nowrap; background: var(--color-surface-2); }
+.tableau td { padding: .9rem 1rem; border-bottom: 1px solid var(--color-line); vertical-align: middle; }
+.tableau tbody tr { transition: background-color .15s ease; }
+.tableau tbody tr:hover { background: var(--color-surface-2); }
+.tableau tbody tr:last-child td { border-bottom: 0; }
+.tableau tfoot td { padding: .8rem 1rem; font-weight: 700; border-top: 2px solid var(--color-line); background: var(--color-surface-2); }
+.tableau .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* ── Carte holographique ─────────────────────────────────────────────────────
+   L'effet signature du site : la carte suit le pointeur (variables --rx, --ry,
+   --mx, --my posées par useHolo) et un reflet irisé balaie sa surface, comme
+   une holo qu'on incline sous la lampe. */
+.holo {
+  position: relative; transform-style: preserve-3d;
+  transform: perspective(900px) rotateX(calc(var(--brx, 0deg) + var(--rx, 0deg))) rotateY(calc(var(--bry, 0deg) + var(--ry, 0deg)));
+  transition: transform var(--motion-300) var(--ease-out), box-shadow var(--motion-300) var(--ease-out);
+  will-change: transform;
+}
+.holo.is-active { transition-duration: .08s; box-shadow: 0 18px 40px -18px color-mix(in oklab, var(--color-nuit) 70%, transparent); }
+.holo::after {
+  content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+  background:
+    radial-gradient(circle at var(--mx, 50%) var(--my, 50%), rgba(255, 255, 255, .55), transparent 45%),
+    linear-gradient(115deg, transparent 20%, rgba(255, 0, 132, .16) 36%, rgba(0, 220, 255, .18) 48%,
+                    rgba(255, 233, 0, .16) 60%, transparent 76%);
+  background-size: 100% 100%, 250% 250%;
+  background-position: center, var(--mx, 50%) var(--my, 50%);
+  mix-blend-mode: color-dodge; opacity: 0; transition: opacity .3s ease;
+}
+.holo.is-active::after { opacity: 1; }
+
+}
+
+/* ── Vitrine 3D ───────────────────────────────────────────────────────────
+   Les photos de produits sont prises sur fond blanc. Posées sur une scène
+   claire et fondues par multiplication, le blanc disparaît : il ne reste que
+   l'objet, tourné en 3D, avec son ombre au sol et son reflet. La scène reste
+   claire dans tous les thèmes, comme une vitrine éclairée.
+   Hors @layer : elle doit l'emporter sur les fonds utilitaires (bg-screen…). */
+.scene {
+  position: relative; isolation: isolate; overflow: hidden;
+  background:
+    radial-gradient(120% 85% at 50% 15%, #ffffff 0%, #f1f4f9 42%, #dbe2ec 100%);
+}
+.scene::after {
+  content: ''; position: absolute; inset: auto 0 0 0; height: 26%; pointer-events: none; z-index: 0;
+  background: linear-gradient(to bottom, rgba(20, 33, 61, 0), rgba(20, 33, 61, .07));
+}
+/* La fusion se fait sur l'objet entier : son inclinaison 3D crée un contexte
+   d'empilement qui isolerait l'image seule du fond de la scène. */
+.scene .objet, .scene .objet-3d { mix-blend-mode: multiply; }
+.ombre-sol {
+  position: absolute; left: 50%; bottom: 7%; width: 62%; height: 9%; transform: translateX(-50%);
+  background: radial-gradient(closest-side, rgba(10, 16, 30, .38), transparent); filter: blur(3px);
+  pointer-events: none; z-index: 0; transition: width .4s ease, opacity .4s ease;
+}
+.objet-3d { --brx: 6deg; --bry: -16deg; position: relative; z-index: 1; animation: flotte 3s ease-in-out infinite paused; }
+.scene:hover .objet-3d { animation-play-state: running; }
+.objet-3d.is-active { --brx: 0deg; --bry: 0deg; animation-play-state: paused; }
+.objet-3d img { -webkit-box-reflect: below 2px linear-gradient(transparent 76%, rgba(255, 255, 255, .28)); }
+@keyframes flotte { 0%, 100% { translate: 0 0; } 50% { translate: 0 -6px; } }
+.scene:hover .ombre-sol { width: 52%; opacity: .8; }
+
+/* Carte en 3D : légère inclinaison, tranche visible, ombre portée et reflet.
+   Elle se redresse face au pointeur au survol (classe .is-active de useHolo). */
+.carte-3d {
+  --brx: 5deg; --bry: -12deg;
+  border-radius: 4.5% / 3.2%;
+  box-shadow:
+    -1px 1px 0 #c9d1de, -2px 2px 0 #bdc6d5, -3px 3px 0 #b0bacb,
+    -16px 22px 26px -12px rgba(5, 10, 25, .55);
+}
+.carte-3d.is-active { --brx: 0deg; --bry: 0deg; box-shadow: 0 28px 40px -18px rgba(5, 10, 25, .6); }
+.carte-3d img { -webkit-box-reflect: below 3px linear-gradient(transparent 82%, rgba(255, 255, 255, .22)); }
+
+/* ── Mouvement ──────────────────────────────────────────────────────────── */
+/* `backwards` et non `both` : une fois l'animation finie, l'élément ne garde
+   aucun transform. Sinon il deviendrait le référentiel des enfants en
+   position: fixed, et les fenêtres de zoom ne couvriraient plus l'écran. */
+@keyframes page-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+.page-in { animation: page-in var(--motion-300) var(--ease-out) backwards; }
+/* Avec les View Transitions, c'est le fondu entre pages qui fait l'entrée. */
+html.vt-ok .page-in { animation: none; }
+
+@keyframes rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+.rise { animation: rise var(--motion-300) var(--ease-out) backwards; animation-delay: calc(min(var(--i, 0), 7) * 28ms); }
+
+/* Anneau de répartition : chaque part se trace à la suite. */
+@keyframes anneau { from { stroke-dasharray: 0 var(--c); } }
+
+@keyframes grow { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+
+@keyframes shimmer { from { background-position: -200% 0; } to { background-position: 200% 0; } }
+.skeleton {
+  background: linear-gradient(90deg, var(--color-line) 25%, var(--color-surface-2) 50%, var(--color-line) 75%);
+  background-size: 200% 100%; animation: shimmer 1.4s linear infinite; border-radius: 10px;
+}
+
+@keyframes ticker { from { transform: translateX(0); } to { transform: translateX(-50%); } }
+.ticker-track { display: flex; width: max-content; animation: ticker 40s linear infinite; }
+.ticker:hover .ticker-track { animation-play-state: paused; }
+
+@keyframes pop { from { transform: scale(.92); opacity: 0; } to { transform: none; opacity: 1; } }
+.pop { animation: pop var(--motion-200) var(--ease-out) both; }
+
+@keyframes toast-in { from { opacity: 0; transform: translateY(16px); } to { opacity: 1; transform: none; } }
+.toast { animation: toast-in .3s cubic-bezier(.2, .8, .2, 1) both; }
+
+@keyframes draw { from { stroke-dashoffset: var(--len, 400); } to { stroke-dashoffset: 0; } }
+.draw { stroke-dasharray: var(--len, 400); animation: draw 1s cubic-bezier(.4, 0, .2, 1) both; }
+
+/* Ouverture d'une carte : elle arrive face cachée et se retourne. */
+@keyframes flip-in {
+  0% { transform: translateY(40px) rotateY(180deg) scale(.85); opacity: 0; }
+  25% { opacity: 1; }
+  100% { transform: none; }
+}
+.flip-in { animation: flip-in .9s cubic-bezier(.2, .8, .2, 1) both; }
+
+@keyframes slide-in { from { opacity: 0; transform: translateX(30px); } to { opacity: 1; transform: none; } }
+.slide-in { animation: slide-in .5s .25s cubic-bezier(.2, .8, .2, 1) both; }
+@media (max-width: 767px) { .slide-in { animation-name: rise; } }
+
+@keyframes modal-in { from { opacity: 0; transform: translateY(20px) scale(.97); } to { opacity: 1; transform: none; } }
+.modal-in { animation: modal-in .3s cubic-bezier(.2, .8, .2, 1) both; }
+@keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+.fade-in { animation: fade-in .2s ease both; }
+
+/* Pokéball du hero : elle tourne une fois au chargement, puis reste immobile. */
+@keyframes ball-in { from { transform: rotate(-200deg) scale(.4); opacity: 0; } to { transform: none; opacity: 1; } }
+.ball-in { animation: ball-in .9s cubic-bezier(.2, .9, .25, 1.15) both; }
+
+/* Changement de thème : la nouvelle page s'ouvre en cercle (voir useTheme). */
+::view-transition-old(root), ::view-transition-new(root) { animation: none; mix-blend-mode: normal; }
+
+/* Apparition au défilement : la classe .reveal n'est posée que par le script,
+   le contenu reste donc visible si celui-ci ne tourne pas. */
+.reveal { opacity: 0; transform: translateY(12px); transition: opacity var(--motion-300) var(--ease-out), transform var(--motion-300) var(--ease-out); }
+.reveal.is-visible { opacity: 1; transform: none; }
+
+/* Indicateur de la navigation : il glisse d'un onglet à l'autre. */
+.nav-indicateur { left: 0; transition: transform var(--motion-300) var(--ease-out), width var(--motion-300) var(--ease-out), opacity var(--motion-200) var(--ease-out); }
+
+/* Pokéball du logo : petit balancement au survol, comme avant une capture. */
+@keyframes secousse { 0%, 100% { transform: rotate(0); } 20% { transform: rotate(-18deg); } 40% { transform: rotate(14deg); } 60% { transform: rotate(-8deg); } 80% { transform: rotate(4deg); } }
+.secousse:hover svg { animation: secousse .7s ease; }
+
+/* Logo : l'étincelle scintille, un reflet balaie l'étoile de temps en temps. */
+@keyframes etincelle { 0%, 70%, 100% { transform: scale(1) rotate(0); opacity: 1; } 80% { transform: scale(1.5) rotate(45deg); opacity: .85; } 90% { transform: scale(.8) rotate(90deg); } }
+.logo-etincelle { transform-box: fill-box; transform-origin: center; }
+.secousse:hover .logo-etincelle { animation: etincelle 1.2s ease-in-out; }
+@keyframes reflet { 0%, 60% { transform: translateX(-70px); } 100% { transform: translateX(70px); } }
+.logo-reflet { transform: translateX(-70px); }
+.secousse:hover .logo-reflet { animation: reflet 1s ease-in-out; }
+
+/* Pastille de notification : elle pulse doucement pour attirer l'œil. */
+@keyframes halo { 0% { box-shadow: 0 0 0 0 color-mix(in oklab, var(--color-poke-red) 60%, transparent); } 100% { box-shadow: 0 0 0 10px transparent; } }
+.halo { animation: halo 1.6s ease-out infinite; }
+
+@media (prefers-reduced-motion: reduce) {
+  .reveal { opacity: 1; transform: none; }
+  .objet-3d { animation: none; }
+  .halo { animation: none; }
+  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+  .holo { transform: none !important; }
+  .ticker-track { animation: none; }
+}
+
+/* ── Signature holo ───────────────────────────────────────────────────────
+   Le seul effet irisé hors des cartes : un liseré fin sous l'en-tête, qui
+   glisse lentement comme le reflet d'une holo. */
+.liseret-holo {
+  height: 3px;
+  background: linear-gradient(90deg, #ffcb05, #ff5a3c, #d42a0a, #ffffff, #ffcb05);
+  background-size: 300% 100%;
+}
+@keyframes liseret { from { background-position: 0 0; } to { background-position: 300% 0; } }
+
+/* Thèmes sombres : la vitrine devient une boîte éclairée aux bords ombrés,
+   au lieu d'un rectangle blanc qui éblouit sur fond nuit. */
+:root[data-theme="nuit"] .scene, :root[data-theme="feu"] .scene {
+  background: radial-gradient(115% 80% at 50% 18%, #ffffff 0%, #e8edf6 40%, #c8d3e6 100%);
+}
+:root[data-theme="nuit"] .scene::before, :root[data-theme="feu"] .scene::before {
+  content: ''; position: absolute; inset: 0; pointer-events: none; z-index: 2;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .5), inset 0 -40px 50px -40px rgba(20, 33, 61, .35);
+}
+
+/* Éventail de cartes de l'accueil : chaque carte garde sa rotation de base
+   (--fan) et s'écarte au survol de l'ensemble. */
+.eventail { position: relative; width: 28rem; height: 30rem; }
+.eventail-carte {
+  position: absolute; left: 50%; bottom: 3rem; width: 14rem; margin-left: -7rem;
+  transform-origin: 50% 120%;
+  transform: rotate(var(--fan, 0deg)) translateY(var(--lift, 0));
+  transition: transform .6s cubic-bezier(.2, .9, .25, 1.1);
+  animation: eventail-in .9s cubic-bezier(.2, .9, .25, 1.1) backwards;
+  animation-delay: calc(var(--i, 0) * 120ms + 150ms);
+}
+.eventail:hover .eventail-carte { transform: rotate(calc(var(--fan, 0deg) * 1.7)) translateY(var(--lift, 0)); }
+@keyframes eventail-in { from { transform: rotate(0) translateY(60px); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .liseret-holo { animation: none; } }
+
+/* Chiffres et noms en police d'affichage : version serrée, comme un tableau de cotation. */
+.font-display { font-stretch: 88%; }
+
+/* Les cartes n'ont pas de fond blanc à effacer : en thème sombre, elles se
+   posent directement sur le velours, sous un halo doré, sans boîte claire. */
+:root[data-theme="nuit"] .scene.scene-carte, :root[data-theme="feu"] .scene.scene-carte {
+  background: radial-gradient(55% 50% at 50% 46%, color-mix(in oklab, var(--color-poke-yellow) 20%, var(--color-surface-2)) 0%, var(--color-surface) 78%);
+}
+:root[data-theme="nuit"] .scene-carte::before, :root[data-theme="feu"] .scene-carte::before { box-shadow: none; }
+:root[data-theme="nuit"] .scene-carte::after, :root[data-theme="feu"] .scene-carte::after { background: none; }
+:root[data-theme="nuit"] .scene-carte .objet, :root[data-theme="nuit"] .scene-carte .objet-3d,
+:root[data-theme="feu"] .scene-carte .objet, :root[data-theme="feu"] .scene-carte .objet-3d { mix-blend-mode: normal; }
+:root[data-theme="nuit"] .scene-carte .ombre-sol, :root[data-theme="feu"] .scene-carte .ombre-sol {
+  background: radial-gradient(closest-side, rgba(0, 0, 0, .7), transparent);
+}
+:root[data-theme="nuit"] .scene-carte .objet-3d img, :root[data-theme="feu"] .scene-carte .objet-3d img {
+  -webkit-box-reflect: below 2px linear-gradient(transparent 80%, rgba(255, 255, 255, .12));
+}
+
+/* ── Transitions entre pages ──────────────────────────────────────────────
+   L'en-tête reste immobile ; seul le contenu change, en fondu croisé avec un
+   léger glissement. Le nom n'est posé que pendant une navigation, pour ne pas
+   gêner l'ouverture en cercle du changement de thème. */
+html.nav-vt main { view-transition-name: page; }
+::view-transition-old(page) { animation: page-sortie var(--motion-150) var(--ease-in) both; }
+::view-transition-new(page) { animation: page-entree var(--motion-300) var(--ease-out) both; }
+@keyframes page-sortie { to { opacity: 0; transform: translateY(-6px); } }
+@keyframes page-entree { from { opacity: 0; transform: translateY(8px); } }
+
+/* Images : elles apparaissent en fondu une fois chargées, au lieu de surgir
+   ligne par ligne. Le script pose data-charge ; sans lui, rien n'est masqué. */
+html.js-img main img { transition: opacity var(--motion-300) var(--ease-out); }
+html.js-img main img:not([data-charge]) { opacity: 0; }
+
+/* Cartes et vignettes cliquables : légère montée au survol. */
+.survol-monte { transition: transform var(--motion-200) var(--ease-out), border-color var(--motion-200) var(--ease-out), box-shadow var(--motion-200) var(--ease-out); }
+.survol-monte:hover { transform: translateY(-3px); box-shadow: 0 18px 34px -22px rgba(0, 0, 0, .65); }
+
+/* Titre de l'accueil : les mots arrivent un à un, une seule fois. */
+.mot { display: inline-block; animation: mot-in var(--motion-300) var(--ease-out) backwards; animation-delay: calc(var(--i, 0) * 40ms); }
+@keyframes mot-in { from { opacity: 0; transform: translateY(.35em); } }
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-old(page), ::view-transition-new(page) { animation: none; }
+  html.js-img main img:not([data-charge]) { opacity: 1; }
+  .survol-monte:hover { transform: none; }
+  .mot { animation: none; }
+}
+
+/* Pastille des sélecteurs à onglets : même glissement que celle du menu. */
+.segment-pastille { transition: transform var(--motion-300) var(--ease-out), width var(--motion-300) var(--ease-out), opacity var(--motion-200) var(--ease-out); }
+
+/* ── Menu déroulant (composant Choix) ─────────────────────────────────────
+   Fermé, il a l'allure d'un champ ; ouvert, la liste est une carte flottante
+   qui s'ouvre en fondu depuis le champ. */
+.choix { font-weight: 600; transition: border-color var(--motion-150) var(--ease-out), box-shadow var(--motion-200) var(--ease-out), background-color var(--motion-150) var(--ease-out); }
+.choix:hover:not(:disabled) { border-color: var(--color-ink-soft); }
+.choix[aria-expanded="true"] { border-color: var(--color-poke-yellow); box-shadow: 0 0 0 4px color-mix(in oklab, var(--color-poke-yellow) 22%, transparent); }
+.choix-fleche { color: var(--color-ink-soft); transition: transform var(--motion-200) var(--ease-out), color var(--motion-150) var(--ease-out); }
+.choix:hover .choix-fleche, .choix[aria-expanded="true"] .choix-fleche { color: var(--color-ink); }
+
+.choix-liste {
+  position: fixed; z-index: 100; overflow-y: auto; padding: 6px; margin: 0; list-style: none;
+  background: var(--color-surface); color: var(--color-ink);
+  border: 1px solid var(--color-line); border-radius: 16px;
+  box-shadow: 0 24px 48px -16px rgba(0, 0, 0, .55), 0 0 0 1px color-mix(in oklab, var(--color-ink) 4%, transparent);
+  transform-origin: top center; outline: none;
+  animation: choix-in var(--motion-150) var(--ease-out) both;
+}
+.choix-liste.vers-haut { transform-origin: bottom center; }
+.choix-liste.en-sortie { animation: choix-out var(--motion-100) var(--ease-in) both; }
+@keyframes choix-in { from { opacity: 0; transform: translateY(-4px) scale(.98); } }
+@keyframes choix-out { to { opacity: 0; transform: translateY(-4px) scale(.98); } }
+.choix-liste.vers-haut { animation-name: choix-in-haut; }
+@keyframes choix-in-haut { from { opacity: 0; transform: translateY(4px) scale(.98); } }
+
+.choix-groupe { padding: 10px 12px 4px; font-size: .75rem; font-weight: 700; color: var(--color-ink-soft); }
+.choix-option {
+  display: flex; align-items: center; justify-content: space-between; gap: .75rem;
+  padding: 9px 12px; border-radius: 10px; font-size: .95rem; font-weight: 500; cursor: pointer;
+  transition: background-color var(--motion-100) var(--ease-out), color var(--motion-100) var(--ease-out);
+}
+.choix-option.est-actif { background: var(--color-surface-2); }
+.choix-option.est-choisi { color: var(--color-ink); font-weight: 700; }
+.choix-option.est-choisi svg { color: var(--color-poke-yellow); }
+.choix-option.est-off { opacity: .45; cursor: not-allowed; }
+.choix-liste::-webkit-scrollbar { width: 10px; }
+.choix-liste::-webkit-scrollbar-thumb { background: var(--color-line); border-radius: 999px; border: 3px solid var(--color-surface); }
+@media (prefers-reduced-motion: reduce) { .choix-liste, .choix-liste.en-sortie { animation: none; } }
+
+/* Rangée des cartes cotées : la carte proche du centre (--proche → 1) est un
+   peu plus grande et plus nette, les autres reculent légèrement. */
+.tendance { transform: scale(calc(.9 + var(--proche, 1) * .1)); opacity: calc(.55 + var(--proche, 1) * .45); transform-origin: 50% 60%; will-change: transform; }
+@media (prefers-reduced-motion: reduce) { .tendance { transform: none; opacity: 1; } }
+
+/* ── Défilement de l'accueil ──────────────────────────────────────────────
+   --v vient du script (0 en bas de l'écran, 1 à sa place). Chaque élément
+   choisit son trajet : --dx, --dy (glissement), --ds (réduction), --dr
+   (rotation). Sans script, --v vaut 1 : tout est simplement à sa place. */
+[data-scroll] {
+  opacity: calc(.15 + var(--v, 1) * .85);
+  transform:
+    translate3d(calc((1 - var(--v, 1)) * var(--dx, 0px)), calc((1 - var(--v, 1)) * var(--dy, 60px)), 0)
+    scale(calc(1 - (1 - var(--v, 1)) * var(--ds, .06)))
+    rotate(calc((1 - var(--v, 1)) * var(--dr, 0deg)));
+  will-change: transform, opacity;
+}
+.frise-barre { transform-origin: left center; transform: scaleX(var(--rempli, 0)); }
+@media (prefers-reduced-motion: reduce) { [data-scroll] { opacity: 1; transform: none; } }
+
+/* Les éléments qui entrent par le côté ne doivent jamais créer de défilement
+   horizontal. `clip` et non `hidden` : les sections figées (sticky) restent
+   possibles. */
+html, body { overflow-x: clip; }
+
+/* Cœur favori : petit battement quand on le coche. */
+@keyframes coeur-bat { 0% { transform: scale(1); } 35% { transform: scale(1.3); } 100% { transform: scale(1); } }
+.coeur-bat { animation: coeur-bat var(--motion-300) var(--ease-out); }
+@media (prefers-reduced-motion: reduce) { .coeur-bat { animation: none; } }
+
+/* ── Messagerie ───────────────────────────────────────────────────────────
+   Tiroir : glisse depuis la droite (200 ms), repart plus vite (150 ms). */
+.tiroir { animation: tiroir-in var(--motion-200) var(--ease-out) both; }
+.tiroir.en-sortie { animation: tiroir-out var(--motion-150) var(--ease-in) both; }
+@keyframes tiroir-in { from { transform: translateX(100%); } }
+@keyframes tiroir-out { to { transform: translateX(100%); } }
+.tiroir-fond { animation: fade-in var(--motion-200) var(--ease-out) both; }
+.tiroir-fond.en-sortie { animation: tiroir-fond-out var(--motion-150) var(--ease-in) both; }
+@keyframes tiroir-fond-out { to { opacity: 0; } }
+/* Nouveau message : il se pose en glissant légèrement. */
+.message-entree { animation: message-in var(--motion-200) var(--ease-out) backwards; }
+@keyframes message-in { from { opacity: 0; transform: translateY(6px); } }
+.composeur-offre { animation: message-in var(--motion-200) var(--ease-out) both; }
+@media (prefers-reduced-motion: reduce) {
+  .tiroir, .tiroir.en-sortie, .tiroir-fond, .message-entree, .composeur-offre { animation: none; }
+}
+
+/* Lenis (défilement adouci) : il gère lui-même l'inertie, le défilement
+   « smooth » du navigateur se désactive pour ne pas se cumuler. */
+html.lenis, html.lenis body { height: auto; }
+.lenis.lenis-smooth { scroll-behavior: auto !important; }
+.lenis.lenis-smooth [data-lenis-prevent] { overscroll-behavior: contain; }
+.lenis.lenis-stopped { overflow: hidden; }
+
+/* Panneau de la carte ouverte (accueil 3D) : il glisse depuis la droite. */
+.panneau-carte { animation: panneau-carte-in var(--motion-300) var(--ease-out) both; }
+@keyframes panneau-carte-in { from { opacity: 0; translate: 24px 0; } }
+@media (prefers-reduced-motion: reduce) { .panneau-carte { animation: none; } }
+
+/* Ouverture 3D d'un produit scellé : fondu d'entrée et de sortie. */
+.ouverture-etb { animation: fade-in var(--motion-300) var(--ease-out) both; }
+.ouverture-etb.en-sortie { animation: tiroir-fond-out var(--motion-200) var(--ease-in) both; }
+
+/* ── Film 3D de l'accueil (src/FilmAccueil.jsx) ───────────────────────────
+   La scène est toujours sombre, quel que soit le thème : ses textes passent en
+   clair. Le voile garde le titre lisible (il s'efface avec l'acte 1), les bords
+   haut et bas se fondent dans la page, et un grain fin bouge par-dessus l'image,
+   comme sur une vraie pellicule (il n'est pas cuit dans les images, trop lourd). */
+.film-scene { --color-ink: #f5f3fb; --color-ink-soft: #cbc4e0; color: var(--color-ink); }
+.film-voile {
+  background:
+    linear-gradient(90deg, rgb(8 5 18 / calc(.72 * var(--voile, 1))), rgb(8 5 18 / calc(.3 * var(--voile, 1))) 38%, transparent 56%),
+    linear-gradient(180deg, rgb(8 5 18 / .45), transparent 16%, transparent 80%, var(--color-screen) 100%);
+}
+.film-grain {
+  opacity: .09; mix-blend-mode: overlay;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  animation: film-grain 1s steps(6) infinite;
+}
+@keyframes film-grain {
+  0% { transform: translate(0, 0); } 20% { transform: translate(-3%, 2%); } 40% { transform: translate(2%, -3%); }
+  60% { transform: translate(-2%, -1%); } 80% { transform: translate(3%, 3%); } 100% { transform: translate(0, 0); }
+}
+.film-grain { inset: -6% !important; }
+@media (prefers-reduced-motion: reduce) { .film-grain { animation: none; } }
+
+/* Poké Ball de l'onglet Bourse : dandinement au survol, comme une capture en cours. */
+.pokeball-deco { transform-origin: 50% 90%; }
+.group:hover .pokeball-deco { animation: pokeball-dandine 0.9s var(--ease-out, ease-out) 1; }
+@keyframes pokeball-dandine {
+  0%, 100% { transform: rotate(0); }
+  20% { transform: rotate(-18deg); }
+  45% { transform: rotate(14deg); }
+  70% { transform: rotate(-6deg); }
+}
+@media (prefers-reduced-motion: reduce) { .group:hover .pokeball-deco { animation: none; } }
+
+/* Demi-display en volume (BoiteDemiDisplay3D) : vue de trois quarts, qui se
+   redresse au survol de la carte du catalogue. */
+.boite3d-scene { display: flex; flex-direction: column; align-items: center; }
+.boite3d { transform: rotateX(-12deg) rotateY(-32deg); transition: transform 0.7s var(--ease-out, ease-out); }
+.rise:hover .boite3d { transform: rotateX(-9deg) rotateY(-16deg); }
+.boite3d-ombre { display: block; height: 22px; margin-top: 34px; border-radius: 50%; background: radial-gradient(closest-side, rgba(0, 0, 0, 0.32), transparent); }
+@media (prefers-reduced-motion: reduce) { .boite3d { transition: none; } }

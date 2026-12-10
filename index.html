@@ -2,9 +2,27 @@
 <html lang="fr">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" type="image/svg+xml" href="/pokeball.svg" />
+    <link rel="icon" type="image/svg+xml" href="/pokestars.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Pokédex</title>
+    <meta name="theme-color" content="#14213d" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wdth,wght@12..96,75..100,500..800&family=Figtree:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <script>
+      // Thème appliqué avant le premier rendu : pas de flash de couleur au chargement.
+      try {
+        var c = localStorage.getItem('theme') || 'auto'
+        var t = c === 'auto' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'nuit' : 'pokedex') : c
+        if (t !== 'pokedex') document.documentElement.dataset.theme = t
+      } catch (e) {}
+    </script>
+    <!--seo-->
+    <title>PokeStars : collection, marketplace et bourse Pokémon</title>
+    <meta name="description" content="Suis ta collection Pokémon et sa valeur, achète et vends cartes et produits scellés entre collectionneurs, avec vérification de chaque article par PokeStars." />
+    <meta property="og:site_name" content="PokeStars" />
+    <meta property="og:title" content="PokeStars : collection, marketplace et bourse Pokémon" />
+    <meta property="og:image" content="/partage.png" />
+    <!--/seo-->
   </head>
   <body>
     <div id="root"></div>

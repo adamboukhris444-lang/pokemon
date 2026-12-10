@@ -5,7 +5,7 @@ import tailwindcss from '@tailwindcss/vite'
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   server: {
-    host: '0.0.0.0',
+    host: '::', // IPv4 et IPv6 : « localhost » marche dans tous les navigateurs
     port: 5173,
   },
 })

@@ -1,236 +1,593 @@
-import { useEffect, useMemo, useState } from 'react'
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
+import Lenis from 'lenis'
 import ItemsPage from './ItemsPage.jsx'
+import AccueilVitrine, { HeroAccueil } from './Accueil.jsx'
 import AddItemPage from './AddItemPage.jsx'
 import ReferentielPage from './ReferentielPage.jsx'
 import AuthPage from './AuthPage.jsx'
 import BoursePage from './BoursePage.jsx'
+import MarketplacePage from './MarketplacePage.jsx'
+import VendeurPage from './VendeurPage.jsx'
 import PublierAnnoncePage from './PublierAnnoncePage.jsx'
+import MessagesPage, { useNonLus } from './Messagerie.jsx'
+import SecuritePage from './SecuritePage.jsx'
+import VerificationsPage from './VerificationsPage.jsx'
+import RachatPage from './RachatPage.jsx'
 import CataloguePage from './CataloguePage.jsx'
 import PlusValuePage from './PlusValuePage.jsx'
 import { API } from './api.js'
+import { api, Holo, ToastProvider, Empty, pseudoOf, CountUp, euro, ThemeSwitcher, LogoEtoile, LogoPokeStars, Choix } from './ui.jsx'
+import { CarteTuile, CarteDetail, ReleveCartes } from './CartePokemon.jsx'
+import { ReleveEbayPage } from './ReleveEbay.jsx'
+import AnnoncePage from './AnnoncePage.jsx'
+import LikesPage from './LikesPage.jsx'
+import PortefeuillePage from './PortefeuillePage.jsx'
+import LegalPage from './LegalPage.jsx'
+import AideChat from './AideChat.jsx'
+import { segments, naviguer, EVT_NAVIGATION } from './route.js'
+import ComptePage, { ReinitialiserPage } from './ComptePage.jsx'
+import { useFavoris, rechargerFavoris } from './market.jsx'
 
-const TYPE_COLORS = {
-  normal: 'var(--color-type-normal)', fire: 'var(--color-type-fire)', water: 'var(--color-type-water)',
-  electric: 'var(--color-type-electric)', grass: 'var(--color-type-grass)', ice: 'var(--color-type-ice)',
-  fighting: 'var(--color-type-fighting)', poison: 'var(--color-type-poison)', ground: 'var(--color-type-ground)',
-  flying: 'var(--color-type-flying)', psychic: 'var(--color-type-psychic)', bug: 'var(--color-type-bug)',
-  rock: 'var(--color-type-rock)', ghost: 'var(--color-type-ghost)', dragon: 'var(--color-type-dragon)',
-  dark: 'var(--color-type-dark)', steel: 'var(--color-type-steel)', fairy: 'var(--color-type-fairy)',
-}
-
-function PokéballIcon({ size = 28 }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 32 32" aria-hidden fill="none">
-      <circle cx="16" cy="16" r="15" fill="white" />
-      <path d="M1,16 A15,15 0 0,1 31,16 Z" fill="#e3350d" />
-      <circle cx="16" cy="16" r="15" fill="none" stroke="#222" strokeWidth="2" />
-      <line x1="1" y1="16" x2="31" y2="16" stroke="#222" strokeWidth="2" />
-      <circle cx="16" cy="16" r="5" fill="#222" />
-      <circle cx="16" cy="16" r="3" fill="white" />
-    </svg>
-  )
+const TYPES = {
+  normal: ['Normal', 'var(--color-type-normal)'], fire: ['Feu', 'var(--color-type-fire)'], water: ['Eau', 'var(--color-type-water)'],
+  electric: ['Électrik', 'var(--color-type-electric)'], grass: ['Plante', 'var(--color-type-grass)'], ice: ['Glace', 'var(--color-type-ice)'],
+  fighting: ['Combat', 'var(--color-type-fighting)'], poison: ['Poison', 'var(--color-type-poison)'], ground: ['Sol', 'var(--color-type-ground)'],
+  flying: ['Vol', 'var(--color-type-flying)'], psychic: ['Psy', 'var(--color-type-psychic)'], bug: ['Insecte', 'var(--color-type-bug)'],
+  rock: ['Roche', 'var(--color-type-rock)'], ghost: ['Spectre', 'var(--color-type-ghost)'], dragon: ['Dragon', 'var(--color-type-dragon)'],
+  dark: ['Ténèbres', 'var(--color-type-dark)'], steel: ['Acier', 'var(--color-type-steel)'], fairy: ['Fée', 'var(--color-type-fairy)'],
 }
 
 function TypeBadge({ type }) {
-  return (
-    <span
-      className="text-white text-xs px-2.5 py-0.5 rounded-full capitalize"
-      style={{ backgroundColor: TYPE_COLORS[type] || '#999' }}
-    >
-      {type}
-    </span>
-  )
+  const [label, color] = TYPES[type] || [type, '#999']
+  return <span className="text-white text-xs font-bold px-2.5 py-0.5 rounded-full" style={{ backgroundColor: color }}>{label}</span>
 }
 
-function PokemonCard({ pokemon, onSelect }) {
+function PokemonCard({ pokemon, index, onSelect }) {
+  const main = TYPES[pokemon.types[0]]?.[1] || '#999'
   return (
-    <button
-      className="bg-white border-2 border-gray-200 rounded-xl p-3 flex flex-col items-center cursor-pointer transition-all hover:-translate-y-1 hover:shadow-md hover:border-poke-dark group"
-      onClick={() => onSelect(pokemon.id)}
-    >
-      <span className="self-end text-gray-400 text-xs">#{String(pokemon.id).padStart(3, '0')}</span>
-      <img className="w-24 h-24 object-contain group-hover:scale-105 transition-transform" src={pokemon.sprite} alt={pokemon.name_fr || pokemon.name} />
-      <h3 className="my-2 capitalize font-semibold text-sm text-center">{pokemon.name_fr || pokemon.name}</h3>
+    <Holo as="button" max={12} onClick={() => onSelect(pokemon.id)} style={{ '--i': index % 60 }}
+      className="group rise w-full h-full bg-surface rounded-[18px] border border-line hover:border-ink-soft p-3 pb-4 flex flex-col items-center cursor-pointer overflow-hidden text-left transition-colors duration-200">
+      <span className="absolute inset-x-0 top-0 h-24 opacity-20 group-hover:opacity-45 transition-opacity duration-300" style={{ background: `radial-gradient(circle at 50% 100%, ${main}, transparent 70%)` }} />
+      <span className="self-end text-ink-soft text-xs font-semibold tabular relative">n° {String(pokemon.id).padStart(4, '0')}</span>
+      <img className="w-24 h-24 object-contain relative drop-shadow-[0_6px_8px_rgba(20,33,61,.18)] transition-transform duration-300 ease-[cubic-bezier(.16,1,.3,1)] group-hover:-translate-y-1.5 group-hover:scale-110" src={pokemon.sprite} alt="" loading="lazy" />
+      <h3 className="my-2 font-display font-bold text-center leading-tight">{pokemon.name_fr || pokemon.name}</h3>
       <div className="flex gap-1.5 flex-wrap justify-center">
         {pokemon.types.map((t) => <TypeBadge key={t} type={t} />)}
       </div>
-    </button>
+    </Holo>
   )
 }
 
-function PokémonSkeleton() {
-  return (
-    <div className="bg-white border-2 border-gray-100 rounded-xl p-3 flex flex-col items-center gap-2 animate-pulse">
-      <div className="w-6 h-3 bg-gray-200 rounded self-end" />
-      <div className="w-24 h-24 bg-gray-200 rounded-full" />
-      <div className="w-20 h-4 bg-gray-200 rounded mt-1" />
-      <div className="flex gap-1"><div className="w-12 h-4 bg-gray-200 rounded-full" /><div className="w-12 h-4 bg-gray-200 rounded-full" /></div>
-    </div>
-  )
-}
-
-function PokemonDetailPage({ pokemon, onBack }) {
+function PokemonDetailPage({ pokemon, onBack, token, onLogin, onNavigate }) {
   const [cards, setCards] = useState([])
   const [cardsLoading, setCardsLoading] = useState(false)
   const [cardsError, setCardsError] = useState(null)
-  const [zoomCard, setZoomCard] = useState(null)
+  const [prix, setPrix] = useState({})
+  const [tri, setTri] = useState('recent')
+  const [ouverte, setOuverte] = useState(null)
 
   function loadCards(refresh = false) {
     if (!pokemon) return
-    setCards([])
-    setCardsError(null)
-    setCardsLoading(true)
-    const url = `${API}/api/pokemon/${pokemon.id}/cards${refresh ? '?refresh=1' : ''}`
-    fetch(url)
+    setCards([]); setPrix({}); setCardsError(null); setCardsLoading(true)
+    fetch(`${API}/api/pokemon/${pokemon.id}/cards${refresh ? '?refresh=1' : ''}`)
       .then((r) => { if (!r.ok) throw new Error(); return r.json() })
       .then(setCards)
-      .catch(() => setCardsError('Impossible de charger les cartes.'))
+      .catch(() => setCardsError('Les cartes n\'ont pas pu être chargées depuis TCGdex. Réessaie avec le bouton Rafraîchir.'))
       .finally(() => setCardsLoading(false))
   }
-
   useEffect(() => { loadCards() }, [pokemon])
 
+  // Les prix arrivent par paquets, les plus récentes d'abord : la grille se
+  // remplit au fil de l'eau au lieu d'attendre la dernière carte.
+  useEffect(() => {
+    if (!cards.length) return
+    let annule = false
+    const ids = [...cards].reverse().map((c) => c.id)
+    ;(async () => {
+      for (let i = 0; i < ids.length && !annule; i += 40) {
+        const lot = ids.slice(i, i + 40)
+        try {
+          const res = await api('/api/cartes/prix', { method: 'POST', body: { ids: lot } })
+          if (!annule) setPrix((p) => ({ ...p, ...res }))
+        } catch {
+          if (!annule) setPrix((p) => ({ ...p, ...Object.fromEntries(lot.map((id) => [id, null])) }))
+        }
+      }
+    })()
+    return () => { annule = true }
+  }, [cards])
+
+  const triees = useMemo(() => {
+    const val = (c) => prix[c.id]?.prix ?? -1
+    const vari = (c) => prix[c.id]?.variation
+    const list = [...cards]
+    if (tri === 'recent') return list.reverse()
+    if (tri === 'prix') return list.sort((a, b) => val(b) - val(a))
+    if (tri === 'hausse') return list.filter((c) => vari(c) > 0).sort((a, b) => vari(b) - vari(a))
+    if (tri === 'baisse') return list.filter((c) => vari(c) < 0).sort((a, b) => vari(a) - vari(b))
+    return list
+  }, [cards, prix, tri])
+
+  const resume = useMemo(() => {
+    const cotes = cards.filter((c) => prix[c.id]?.prix)
+    if (!cotes.length) return null
+    const plusChere = cotes.reduce((m, c) => (prix[c.id].prix > prix[m.id].prix ? c : m))
+    return {
+      plusChere,
+      moyenne: cotes.reduce((s, c) => s + prix[c.id].prix, 0) / cotes.length,
+      hausses: cotes.filter((c) => prix[c.id].variation > 0.005).length,
+      baisses: cotes.filter((c) => prix[c.id].variation < -0.005).length,
+    }
+  }, [cards, prix])
+
   if (!pokemon) return null
+  const main = TYPES[pokemon.types[0]]?.[1] || '#999'
+  const prixCharges = Object.keys(prix).length
+  // Sans aucune carte relevée, un tiret plutôt qu'un chargement sans fin.
+  const attente = cards.length && prixCharges >= cards.length ? '–' : '…'
 
   return (
-    <div className="py-4 pb-10">
-      <button
-        onClick={onBack}
-        className="mb-4 px-4 py-2 rounded-full border-2 border-poke-dark font-semibold bg-white hover:bg-gray-50 cursor-pointer transition-colors"
-      >
-        ← Retour
-      </button>
+    <div className="py-6 pb-16 page-in">
+      <button onClick={onBack} className="btn btn-ghost btn-sm -ml-3 mb-3">← Pokédex</button>
 
-      <div className="bg-white rounded-2xl p-6 flex flex-col items-center shadow-sm border border-gray-100">
-        <span className="self-end text-gray-400 text-xs">#{String(pokemon.id).padStart(3, '0')}</span>
-        <img className="w-40 h-40 object-contain" src={pokemon.sprite} alt={pokemon.name_fr || pokemon.name} />
-        <h2 className="capitalize my-1 text-2xl font-bold">{pokemon.name_fr || pokemon.name}</h2>
-        <div className="flex gap-1.5 flex-wrap justify-center mb-4">
-          {pokemon.types.map((t) => <TypeBadge key={t} type={t} />)}
-        </div>
-        <div className="w-full max-w-xs">
-          {pokemon.stats.map((s) => (
-            <div key={s.name} className="flex items-center gap-2 mb-1.5 text-xs">
-              <span className="w-28 capitalize text-gray-500">{s.name}</span>
-              <div className="flex-1 bg-gray-100 rounded-full h-2 overflow-hidden">
-                <div className="h-full bg-poke-red rounded-full" style={{ width: `${Math.min(100, (s.value / 150) * 100)}%` }} />
+      <section className="relative overflow-hidden rounded-[28px] bg-nuit text-white p-6 sm:p-10 grid md:grid-cols-[auto_1fr] gap-8 items-center">
+        <div className="absolute -left-20 -top-28 w-[420px] h-[420px] rounded-full opacity-40 blur-3xl" style={{ background: main }} aria-hidden />
+        <img className="relative w-48 h-48 sm:w-60 sm:h-60 object-contain mx-auto pop drop-shadow-[0_18px_22px_rgba(0,0,0,.45)]" src={pokemon.sprite} alt={pokemon.name_fr || pokemon.name} />
+        <div className="relative">
+          <p className="text-white/60 font-semibold tabular">n° {String(pokemon.id).padStart(4, '0')}</p>
+          <h1 className="text-5xl sm:text-6xl leading-none mt-1 mb-3">{pokemon.name_fr || pokemon.name}</h1>
+          <div className="flex gap-1.5 flex-wrap mb-7">{pokemon.types.map((t) => <TypeBadge key={t} type={t} />)}</div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            {[
+              ['Cartes', cards.length ? <CountUp value={cards.length} /> : '…'],
+              ['Prix moyen', resume ? <CountUp value={resume.moyenne} format={(n) => euro(n)} /> : attente],
+              ['En hausse', resume ? <span className="text-[#5be39b]"><CountUp value={resume.hausses} /></span> : attente],
+              ['En baisse', resume ? <span className="text-[#ff8a8d]"><CountUp value={resume.baisses} /></span> : attente],
+            ].map(([l, v], i) => (
+              <div key={l} className="rise rounded-2xl bg-white/10 border border-white/10 px-4 py-3" style={{ '--i': i + 3 }}>
+                <p className="text-xs text-white/60">{l}</p>
+                <p className="font-display font-extrabold text-2xl mt-0.5">{v}</p>
               </div>
-              <span className="w-8 text-right font-semibold">{s.value}</span>
-            </div>
-          ))}
-        </div>
-      </div>
-
-      <div className="mt-8 w-screen relative left-1/2 -translate-x-1/2 px-6">
-        <div className="flex items-center justify-center gap-3 mb-1">
-          <h3 className="text-center text-xl font-bold">Cartes existantes</h3>
-          <button
-            onClick={() => loadCards(true)}
-            disabled={cardsLoading}
-            className="px-3 py-1 rounded-full border border-gray-300 bg-white text-xs font-semibold text-gray-500 hover:border-poke-dark hover:text-poke-dark cursor-pointer transition-colors disabled:opacity-40"
-            title="Forcer la mise à jour depuis TCGdex"
-          >
-            {cardsLoading ? '…' : '↻ Rafraîchir'}
-          </button>
-        </div>
-        <p className="text-center text-xs text-gray-400 mb-5">
-          Source : TCGdex (fr) · Promos incluses · Les exclusivités japonaises peuvent ne pas être indexées
-        </p>
-
-        {cardsLoading && (
-          <div className="grid grid-cols-10 gap-4 max-w-7xl mx-auto animate-pulse">
-            {Array.from({ length: 10 }).map((_, i) => <div key={i} className="bg-gray-200 rounded-lg aspect-[2/3]" />)}
+            ))}
           </div>
-        )}
-        {cardsError && <p className="text-center text-sm text-red-700">{cardsError}</p>}
-        {!cardsLoading && !cardsError && cards.length === 0 && (
-          <p className="text-center text-sm text-gray-400">Aucune carte trouvée pour ce Pokémon.</p>
-        )}
 
-        {cards.length > 0 && (
-          <>
-            <p className="text-center text-xs text-gray-500 mb-4">{cards.length} carte{cards.length !== 1 ? 's' : ''}</p>
-            <div className="grid grid-cols-10 gap-4 max-w-7xl mx-auto">
-              {cards.map((c) => (
-                <button
-                  key={c.id}
-                  onClick={() => setZoomCard(c)}
-                  className="flex flex-col items-center w-full cursor-pointer hover:-translate-y-1 transition-transform"
-                >
-                  <img src={c.image} alt={c.name} className="w-full rounded-lg shadow" />
-                  <span className="text-xs text-gray-500 mt-2 text-center leading-tight">
-                    {c.setName} · #{c.number}
-                  </span>
-                  {c.hasFirstEdition && (
-                    <span className="text-[10px] text-poke-dark font-semibold mt-0.5">1re Éd.</span>
-                  )}
-                </button>
-              ))}
-            </div>
-          </>
-        )}
-      </div>
+          {resume && (
+            <button onClick={() => setOuverte(resume.plusChere)} style={{ '--i': 8 }}
+              className="rise mt-4 w-full sm:w-auto flex items-center gap-3 rounded-2xl bg-poke-yellow text-on-accent pl-2 pr-5 py-2 cursor-pointer hover:-translate-y-0.5 transition-transform">
+              <img src={resume.plusChere.image} alt="" className="w-10 rounded-md" />
+              <span className="text-left">
+                <span className="block text-xs font-semibold">Carte la plus chère</span>
+                <span className="block font-bold">{resume.plusChere.setName}, {euro(prix[resume.plusChere.id].prix)}</span>
+              </span>
+            </button>
+          )}
+        </div>
+      </section>
 
-      {zoomCard && (
-        <div
-          className="fixed inset-0 bg-black/75 flex items-center justify-center z-50 p-4"
-          onClick={() => setZoomCard(null)}
-        >
-          <div className="flex flex-col items-center" onClick={(e) => e.stopPropagation()}>
-            <img src={zoomCard.imageHigh || zoomCard.image} alt={zoomCard.name} className="max-h-[80vh] rounded-xl shadow-2xl" />
-            <p className="text-white mt-3 text-center text-sm">
-              {zoomCard.setName} · #{zoomCard.number}
+      <section data-reveal className="mt-12">
+        <div className="flex flex-wrap items-end justify-between gap-3 mb-5">
+          <div>
+            <h2 className="text-3xl">Cartes de {pokemon.name_fr || pokemon.name}</h2>
+            <p className="text-sm text-ink-soft mt-1">
+              Prix des ventes eBay conclues de cartes françaises, comparés au relevé précédent. Ouvre une carte pour relever son prix.
+              {cards.length > 0 && prixCharges < cards.length && <span className="tabular"> Cotes chargées : {prixCharges} sur {cards.length}.</span>}
             </p>
-            <button onClick={() => setZoomCard(null)} className="mt-2 px-5 py-2 rounded-full bg-white font-bold text-sm hover:bg-gray-100">
-              Fermer
+          </div>
+          <div className="flex flex-wrap gap-2 items-center">
+            <ReleveCartes q={pokemon.name_fr || pokemon.name} nom={`de ${pokemon.name_fr || pokemon.name}`} cartes={cards} />
+            <label className="sr-only" htmlFor="tri-cartes">Trier les cartes</label>
+            <Choix id="tri-cartes" className="field w-44 py-2" value={tri} onChange={(e) => setTri(e.target.value)}>
+              <option value="recent">Plus récentes</option>
+              <option value="ancien">Plus anciennes</option>
+              <option value="prix">Plus chères</option>
+              <option value="hausse">En hausse</option>
+              <option value="baisse">En baisse</option>
+            </Choix>
+            <button onClick={() => loadCards(true)} disabled={cardsLoading} className="btn btn-sm">
+              {cardsLoading ? 'Chargement…' : 'Rafraîchir'}
             </button>
           </div>
         </div>
+
+        {cardsLoading && (
+          <div className="grid grid-cols-2 sm:grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-3 sm:gap-4">
+            {Array.from({ length: 12 }).map((_, i) => <div key={i} className="skeleton aspect-[63/88]" />)}
+          </div>
+        )}
+        {cardsError && <p className="panel p-4 text-down font-semibold">{cardsError}</p>}
+        {!cardsLoading && !cardsError && cards.length === 0 && <Empty title="Aucune carte trouvée pour ce Pokémon" />}
+        {cards.length > 0 && triees.length === 0 && (
+          <Empty title={tri === 'hausse' ? 'Aucune carte en hausse' : 'Aucune carte en baisse'}>
+            {prixCharges < cards.length ? 'Les cotes sont encore en cours de chargement.' : 'Essaie un autre tri.'}
+          </Empty>
+        )}
+        <div key={tri} className="grid grid-cols-2 sm:grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-x-3 sm:gap-x-4 gap-y-6 sm:gap-y-7">
+          {triees.map((c, i) => <CarteTuile key={c.id} carte={c} prix={prix[c.id]} index={i} onOpen={setOuverte} />)}
+        </div>
+      </section>
+
+      {ouverte && (
+        <CarteDetail carte={ouverte} token={token} onLogin={onLogin} onClose={() => setOuverte(null)}
+          onBourse={() => { setOuverte(null); onNavigate('bourse') }} />
       )}
     </div>
   )
 }
 
+// Les trois cartes les plus chères échangées sur PokeStars, en éventail. Le
+// cours affiché est celui de la Bourse ; à défaut de ventes, l'étoile du logo.
+function EventailCotes({ onNavigate }) {
+  const [donnees, setDonnees] = useState(null)
+  useEffect(() => { api('/api/bourse').then(setDonnees).catch(() => setDonnees({})) }, [])
+  const cartes = (donnees?.produits || [])
+    .filter((p) => p.categorie === 'Carte' && p.image_url)
+    .sort((a, b) => Number(b.dernier) - Number(a.dernier))
+    .slice(0, 3)
+  if (!donnees) return <div className="eventail hidden md:block" aria-hidden />
+  if (cartes.length < 3) return <LogoEtoile size={220} anime className="ball-in hidden md:block" />
+  // La plus chère au centre, devant les deux autres.
+  const ordre = [cartes[1], cartes[0], cartes[2]]
+  const pose = [{ fan: '-14deg', lift: '0px', z: 1 }, { fan: '0deg', lift: '-18px', z: 3 }, { fan: '14deg', lift: '0px', z: 2 }]
+  return (
+    <button onClick={() => onNavigate('bourse')} className="eventail hidden md:block cursor-pointer shrink-0"
+      aria-label="Voir les cours à la Bourse">
+      {ordre.map((c, i) => (
+        <div key={c.produit_key} className="eventail-carte" style={{ '--fan': pose[i].fan, '--lift': pose[i].lift, '--i': i, zIndex: pose[i].z }}>
+          <Holo className="rounded-[4.5%/3.2%] overflow-hidden shadow-[0_24px_40px_-16px_rgba(0,0,0,.7)]" max={10}>
+            <img src={c.image_url} alt={c.nom} className="w-full block" />
+          </Holo>
+        </div>
+      ))}
+      <span className="absolute left-1/2 -translate-x-1/2 bottom-0 z-10 whitespace-nowrap rounded-full bg-surface border border-line px-4 py-1.5 text-sm pop"
+        style={{ animationDelay: '700ms' }}>
+        <span className="text-ink-soft">{cartes[0].nom}</span>{' '}
+        <strong className="font-display tabular">{euro(cartes[0].dernier)}</strong>
+      </span>
+    </button>
+  )
+}
+
+function Pokedex({ pokemonList, loading, error, onSelect, onNavigate, onOuvrirCarte }) {
+  const [search, setSearch] = useState('')
+  const [type, setType] = useState('')
+  const [displayCount, setDisplayCount] = useState(60)
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    return pokemonList.filter((p) =>
+      (!type || p.types.includes(type)) &&
+      (!q || p.name.includes(q) || (p.name_fr && p.name_fr.toLowerCase().includes(q)) || String(p.id) === q))
+  }, [pokemonList, search, type])
+
+  useEffect(() => setDisplayCount(60), [search, type])
+
+  return (
+    <div className="page-in">
+      <HeroAccueil onNavigate={onNavigate} onOuvrirCarte={onOuvrirCarte} eventail={<EventailCotes onNavigate={onNavigate} />} texte={
+        <div>
+          <h1 className="text-6xl sm:text-8xl leading-[0.9] max-w-3xl" aria-label="Ta collection Pokémon, cotée par ceux qui l'échangent.">
+            {"Ta collection Pokémon, cotée par ceux qui l'échangent.".split(' ').map((m, i) => (
+              <Fragment key={i}><span aria-hidden className="mot" style={{ '--i': i }}>{m}</span>{' '}</Fragment>
+            ))}
+          </h1>
+          <p className="text-lg text-ink-soft mt-5 max-w-xl">
+            Range tes cartes et tes produits scellés, vends-les aux autres membres et suis leur cours à la Bourse, fixé par les ventes réellement conclues.
+          </p>
+          <div className="flex flex-wrap gap-3 mt-7">
+            <button onClick={() => onNavigate('bourse')} className="btn btn-primary">Voir la Bourse</button>
+            <button onClick={() => onNavigate('marketplace')} className="btn">Parcourir la marketplace</button>
+          </div>
+        </div>
+      } />
+
+      <AccueilVitrine onNavigate={onNavigate} onOuvrirCarte={onOuvrirCarte} />
+
+      <section className="pb-16 pt-8">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-6" data-scroll style={{ '--dy': '50px' }}>
+          <h2 className="text-4xl sm:text-6xl">Pokédex</h2>
+          <div className="flex gap-3 flex-1 sm:max-w-lg">
+            <label className="sr-only" htmlFor="dex-search">Rechercher un Pokémon</label>
+            <input id="dex-search" className="field" type="search" placeholder="Nom ou numéro" value={search} onChange={(e) => setSearch(e.target.value)} />
+            <label className="sr-only" htmlFor="dex-type">Type</label>
+            <Choix id="dex-type" className="field w-40" value={type} onChange={(e) => setType(e.target.value)}>
+              <option value="">Tous types</option>
+              {Object.entries(TYPES).map(([k, [l]]) => <option key={k} value={k}>{l}</option>)}
+            </Choix>
+          </div>
+        </div>
+
+        {loading && (
+          <div className="grid grid-cols-2 sm:grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-3 sm:gap-4">
+            {Array.from({ length: 12 }).map((_, i) => <div key={i} className="skeleton h-52" />)}
+          </div>
+        )}
+        {error && <p className="panel p-5 text-down font-semibold">{error}</p>}
+
+        {!loading && !error && (
+          <>
+            <div className="grid grid-cols-2 sm:grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-3 sm:gap-4">
+              {filtered.slice(0, displayCount).map((p, i) => (
+                <div key={p.id} data-scroll style={{ '--dy': `${70 + (i % 7) * 14}px`, '--ds': '.1' }}>
+                  <PokemonCard pokemon={p} index={i} onSelect={onSelect} />
+                </div>
+              ))}
+            </div>
+            {filtered.length > displayCount && (
+              <div className="text-center mt-10">
+                <button onClick={() => setDisplayCount((c) => c + 60)} className="btn">
+                  Afficher {Math.min(60, filtered.length - displayCount)} Pokémon de plus
+                  <span className="text-ink-soft font-normal tabular">{displayCount} sur {filtered.length}</span>
+                </button>
+              </div>
+            )}
+            {filtered.length === 0 && <Empty title={`Aucun Pokémon ne correspond à « ${search} »`}>Vérifie l'orthographe ou cherche par numéro.</Empty>}
+          </>
+        )}
+      </section>
+    </div>
+  )
+}
+
+// Petite Poké Ball décorative de l'onglet Bourse : se dandine au survol.
+function PokeBallDeco() {
+  return (
+    <svg className="pokeball-deco shrink-0" width="16" height="16" viewBox="0 0 24 24" aria-hidden>
+      <path d="M2.5 12a9.5 9.5 0 0 1 19 0Z" fill="#e3350d" />
+      <path d="M2.5 12a9.5 9.5 0 0 0 19 0Z" fill="#fff" />
+      <circle cx="12" cy="12" r="9.5" fill="none" stroke="currentColor" strokeWidth="1.8" />
+      <path d="M2.5 12h6.3M15.2 12h6.3" stroke="currentColor" strokeWidth="1.8" />
+      <circle cx="12" cy="12" r="3" fill="#fff" stroke="currentColor" strokeWidth="1.8" />
+    </svg>
+  )
+}
+
 const NAV = [
   { id: 'pokedex', label: 'Pokédex' },
-  { id: 'bourse', label: 'Bourse' },
-  { id: 'items', label: 'Ma Collection' },
+  { id: 'marketplace', label: 'Marketplace' },
+  { id: 'bourse', label: 'Bourse', deco: true },
+  { id: 'items', label: 'Ma collection' },
   { id: 'plus-value', label: 'Plus-value' },
-  { id: 'add', label: 'Ajouter' },
   { id: 'catalogue', label: 'Catalogue' },
-  { id: 'referentiel', label: 'Référentiel IA' },
+  { id: 'rachat', label: 'Rachat de collection' },
+  // Outils d'administration : visibles des seuls comptes admin (ADMIN_EMAILS).
+  { id: 'add', label: 'Ajouter', admin: true },
+  { id: 'verifications', label: 'Vérifications', admin: true },
 ]
+const TITRES_PAGES = { auth: 'Connexion', vendeur: 'Mes ventes et achats', publier: 'Publier une annonce', messages: 'Messages', securite: 'Règles de sécurité', likes: 'Mes likes', portefeuille: 'Mon portefeuille', compte: 'Mon compte', reinitialiser: 'Nouveau mot de passe' }
+const PAGES = new Set([...NAV.map((n) => n.id), 'auth', 'vendeur', 'publier', 'releve-ebay', 'annonce', 'messages', 'securite', 'rachat', 'likes', 'portefeuille', 'legal', 'compte', 'reinitialiser'])
+
+function pageFromHash() {
+  const h = segments()[0]
+  return PAGES.has(h) ? h : 'pokedex'
+}
+
+// Paramètre de la page : « /annonce/12 » donne 12.
+function paramFromHash() {
+  return segments()[1] || null
+}
+
+function readUser() {
+  try {
+    const t = localStorage.getItem('token')
+    return t ? JSON.parse(atob(t.split('.')[1])) : null
+  } catch { return null }
+}
+
+// Change de page dans une View Transition : l'ancien contenu s'efface, le
+// nouveau glisse en place. Sans support (ou mouvement réduit), changement direct.
+const vtOk = typeof document !== 'undefined' && !!document.startViewTransition
+  && !window.matchMedia('(prefers-reduced-motion: reduce)').matches
+if (vtOk) document.documentElement.classList.add('vt-ok')
+function enTransition(maj) {
+  if (!vtOk) return maj()
+  const html = document.documentElement
+  html.classList.add('nav-vt')
+  const vt = document.startViewTransition(() => flushSync(maj))
+  vt.finished.finally(() => html.classList.remove('nav-vt'))
+}
+
+// Défilement adouci (inertie) sur tout le site, comme les sites en motion design.
+// Les zones qui défilent seules (listes, chat, menus, fenêtres) gardent leur
+// défilement natif, et tout s'arrête pendant qu'une fenêtre bloque la page.
+function useDefilementDoux() {
+  useEffect(() => {
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    const lenis = new Lenis({
+      lerp: 0.09, smoothWheel: true, wheelMultiplier: 1,
+      prevent: (n) => !!n.closest?.('[data-lenis-prevent], .choix-liste, [role="dialog"], [role="listbox"], .overflow-y-auto, .overflow-auto, textarea'),
+    })
+    let raf = requestAnimationFrame(function tic(t) { lenis.raf(t); raf = requestAnimationFrame(tic) })
+    const suivreBlocage = () => (document.body.style.overflow === 'hidden' ? lenis.stop() : lenis.start())
+    const mo = new MutationObserver(suivreBlocage)
+    mo.observe(document.body, { attributes: true, attributeFilter: ['style'] })
+    return () => { cancelAnimationFrame(raf); mo.disconnect(); lenis.destroy() }
+  }, [])
+}
+
+// Les images du contenu apparaissent en fondu une fois chargées.
+function useFonduImages() {
+  useEffect(() => {
+    const marquer = (img) => img.setAttribute('data-charge', '')
+    const surCharge = (e) => { if (e.target?.tagName === 'IMG') marquer(e.target) }
+    const scanner = () => document.querySelectorAll('main img:not([data-charge])').forEach((img) => {
+      if (img.complete) marquer(img)
+    })
+    document.addEventListener('load', surCharge, true)
+    document.addEventListener('error', surCharge, true)
+    document.documentElement.classList.add('js-img')
+    scanner()
+    const mo = new MutationObserver(scanner)
+    mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['src'] })
+    return () => {
+      document.removeEventListener('load', surCharge, true)
+      document.removeEventListener('error', surCharge, true)
+      mo.disconnect()
+      document.documentElement.classList.remove('js-img')
+    }
+  }, [])
+}
+
+// Menu des petits écrans : tiroir plein-hauteur qui glisse depuis la droite,
+// avec toutes les pages, l'espace membre et la connexion. Ferme sur Échap, au
+// toucher du fond et à chaque navigation.
+// Bouton « Mes likes » de l'en-tête : cœur rouge et nombre d'annonces aimées.
+function BoutonLikes({ actif }) {
+  const n = useFavoris().size
+  return (
+    <a href="/likes" aria-current={actif ? 'page' : undefined} title="Mes likes"
+      className={`relative inline-flex items-center gap-2 px-3 py-2 rounded-full text-sm font-semibold whitespace-nowrap transition-colors ${
+        actif ? 'bg-surface text-ink' : 'text-white/80 hover:text-white hover:bg-white/10'}`}>
+      <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden className={n > 0 ? 'text-poke-red' : ''}>
+        <path d="M12 20.5s-7.5-4.6-9.3-9.2C1.4 8 3.4 4.5 7 4.5c2 0 3.4 1.1 5 3 1.6-1.9 3-3 5-3 3.6 0 5.6 3.5 4.3 6.8-1.8 4.6-9.3 9.2-9.3 9.2Z"
+          fill={n > 0 ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="2" strokeLinejoin="round" />
+      </svg>
+      <span className="hidden 2xl:inline">Mes likes</span>
+      {n > 0 && (
+        <span key={n} className="absolute -top-1 -right-1 min-w-5 h-5 px-1 rounded-full bg-poke-red text-white text-xs font-bold flex items-center justify-center pop tabular" aria-label={`${n} like${n > 1 ? 's' : ''}`}>{n}</span>
+      )}
+    </a>
+  )
+}
+
+// Bouton « Mon portefeuille » de l'en-tête.
+function BoutonPortefeuille({ actif }) {
+  return (
+    <a href="/portefeuille" aria-current={actif ? 'page' : undefined} title="Mon portefeuille"
+      className={`inline-flex items-center gap-2 px-3 py-2 rounded-full text-sm font-semibold whitespace-nowrap transition-colors ${
+        actif ? 'bg-surface text-ink' : 'text-white/80 hover:text-white hover:bg-white/10'}`}>
+      <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round">
+        <path d="M4 7.5A2.5 2.5 0 0 1 6.5 5H18v3" />
+        <rect x="3.5" y="8" width="17" height="11" rx="2.5" />
+        <path d="M20.5 11.5H16a2 2 0 0 0 0 4h4.5" />
+      </svg>
+      <span className="hidden 2xl:inline">Portefeuille</span>
+    </a>
+  )
+}
+
+function MenuMobile({ nav, page, user, vendeur, pending, nonLus, onNavigate, onLogin, onLogout, onClose }) {
+  const [sortie, setSortie] = useState(false)
+  const fermer = useCallback(() => { setSortie(true); setTimeout(onClose, 150) }, [onClose])
+  useEffect(() => {
+    const onKey = (e) => e.key === 'Escape' && fermer()
+    document.addEventListener('keydown', onKey)
+    const avant = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => { document.removeEventListener('keydown', onKey); document.body.style.overflow = avant }
+  }, [fermer])
+  const lien = (actif) => `w-full flex items-center gap-3 px-4 py-3.5 rounded-2xl text-left text-base font-semibold cursor-pointer transition-colors ${
+    actif ? 'bg-poke-yellow text-on-accent' : 'text-white/85 hover:bg-white/10 active:bg-white/15'}`
+  const pastille = (n) => n > 0 && <span className="ml-auto min-w-6 h-6 px-1.5 rounded-full bg-poke-red text-white text-xs font-bold flex items-center justify-center tabular">{n}</span>
+  return (
+    <div className="lg:hidden fixed inset-0 z-50" role="dialog" aria-modal="true" aria-label="Menu" id="menu-mobile">
+      <div className={`tiroir-fond absolute inset-0 bg-black/55 backdrop-blur-[2px] ${sortie ? 'en-sortie' : ''}`} onClick={fermer} />
+      <div className={`tiroir absolute inset-y-0 right-0 w-[min(22rem,88vw)] bg-nuit text-white flex flex-col shadow-2xl ${sortie ? 'en-sortie' : ''}`}
+        style={{ paddingTop: 'env(safe-area-inset-top)', paddingBottom: 'env(safe-area-inset-bottom)' }}>
+        <div className="liseret-holo" aria-hidden />
+        <div className="flex items-center justify-between px-4 h-14 shrink-0 border-b border-white/10">
+          <LogoPokeStars size={28} />
+          <button onClick={fermer} className="w-10 h-10 -mr-1.5 rounded-full flex items-center justify-center cursor-pointer hover:bg-white/10" aria-label="Fermer le menu">
+            <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden><path d="M6 6l12 12M18 6 6 18" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg>
+          </button>
+        </div>
+        <nav className="flex-1 overflow-y-auto overscroll-contain p-3 flex flex-col gap-1" aria-label="Navigation principale" data-lenis-prevent>
+          {nav.map((n) => (
+            <button key={n.id} onClick={() => onNavigate(n.id)} aria-current={page === n.id ? 'page' : undefined} className={`group ${lien(page === n.id)}`}>
+              {n.deco && <PokeBallDeco />}
+              {n.label}
+            </button>
+          ))}
+          {user && (
+            <>
+              <hr className="my-2 border-white/10" />
+              <p className="px-4 pt-1 pb-1 text-xs font-semibold text-white/50 truncate">Connecté : {pseudoOf(vendeur || user)}</p>
+              <button onClick={() => onNavigate('vendeur')} aria-current={page === 'vendeur' ? 'page' : undefined} className={lien(page === 'vendeur')}>
+                {vendeur?.is_vendeur ? 'Espace vendeur' : 'Mon espace'}{pastille(pending)}
+              </button>
+              <button onClick={() => onNavigate('messages')} aria-current={page === 'messages' ? 'page' : undefined} className={lien(page === 'messages')}>
+                Messages{pastille(nonLus)}
+              </button>
+              <button onClick={() => onNavigate('likes')} aria-current={page === 'likes' ? 'page' : undefined} className={lien(page === 'likes')}>
+                ♥ Mes likes
+              </button>
+              <button onClick={() => onNavigate('portefeuille')} aria-current={page === 'portefeuille' ? 'page' : undefined} className={lien(page === 'portefeuille')}>
+                Mon portefeuille
+              </button>
+              <button onClick={() => onNavigate('compte')} aria-current={page === 'compte' ? 'page' : undefined} className={lien(page === 'compte')}>
+                Mon compte
+              </button>
+            </>
+          )}
+        </nav>
+        <div className="p-4 border-t border-white/10 shrink-0">
+          {user
+            ? <button onClick={onLogout} className="w-full px-4 py-3 rounded-full font-semibold text-white/80 bg-white/10 hover:bg-white/15 cursor-pointer">Déconnexion</button>
+            : <button onClick={onLogin} className="btn btn-primary w-full">Connexion</button>}
+        </div>
+      </div>
+    </div>
+  )
+}
 
 export default function App() {
+  return <ToastProvider><Shell /></ToastProvider>
+}
+
+function Shell() {
   const [pokemonList, setPokemonList] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
-  const [search, setSearch] = useState('')
-  const [displayCount, setDisplayCount] = useState(60)
   const [selectedId, setSelectedId] = useState(null)
-  const [selectedDetail, setSelectedDetail] = useState(null)
-  const [page, setPage] = useState('pokedex')
-  const [user, setUser] = useState(() => {
-    try {
-      const t = localStorage.getItem('token')
-      if (!t) return null
-      return JSON.parse(atob(t.split('.')[1]))
-    } catch { return null }
-  })
+  const [page, setPage] = useState(pageFromHash)
+  const [param, setParam] = useState(paramFromHash)
+  // Titre de l'onglet selon la page (la page d'une annonce met le sien).
+  useEffect(() => {
+    if (page === 'annonce') return
+    const nom = page === 'legal' ? { cgu: 'CGU / CGV', confidentialite: 'Confidentialité', mentions: 'Mentions légales' }[param]
+      : page === 'pokedex' ? null : (NAV.find((n) => n.id === page)?.label || TITRES_PAGES[page])
+    document.title = nom ? `${nom} | PokeStars` : 'PokeStars : collection, marketplace et bourse Pokémon'
+  }, [page, param])
+  const [user, setUser] = useState(readUser)
+  const [vendeur, setVendeur] = useState(null)
+  const [carteOuverte, setCarteOuverte] = useState(null)
+  const [menuOuvert, setMenuOuvert] = useState(false)
   const token = localStorage.getItem('token')
 
-  function navigate(id) {
-    setPage(id)
-    setSelectedId(null)
-    window.scrollTo({ top: 0, behavior: 'smooth' })
-  }
+  // L'URL suit la page : le bouton retour du navigateur et les liens partagés fonctionnent.
+  useFonduImages()
+  useDefilementDoux()
 
-  function handleLogin(u) { setUser(u); navigate('bourse') }
+  useEffect(() => {
+    const changer = () => enTransition(() => { setPage(pageFromHash()); setParam(paramFromHash()); setSelectedId(null); window.scrollTo(0, 0) })
+    // Même adresse (clic sur la page déjà ouverte) : on remet seulement à zéro,
+    // par exemple pour revenir du détail d'un Pokémon.
+    const surNavigation = (e) => {
+      if (!e.detail?.meme) return changer()
+      enTransition(() => setSelectedId(null))
+      window.scrollTo({ top: 0, behavior: 'smooth' })
+    }
+    window.addEventListener(EVT_NAVIGATION, surNavigation)
+    window.addEventListener('popstate', changer)
+    return () => { window.removeEventListener(EVT_NAVIGATION, surNavigation); window.removeEventListener('popstate', changer) }
+  }, [])
+
+  const navigate = useCallback((id) => naviguer(`/${id}`), [])
+
+  const refreshVendeur = useCallback(() => {
+    if (!token) { setVendeur(null); return }
+    api('/api/vendeur/me', { token }).then(setVendeur).catch(() => setVendeur(null))
+  }, [token])
+  useEffect(refreshVendeur, [refreshVendeur, user])
+  useEffect(() => { rechargerFavoris() }, [user])
+
+  function handleLogin(u) { setUser(u); navigate('marketplace') }
 
   async function handleLogout() {
-    await fetch(`${API}/api/auth/logout`, { method: 'POST', credentials: 'include' })
+    await fetch(`${API}/api/auth/logout`, { method: 'POST', credentials: 'include' }).catch(() => {})
     localStorage.removeItem('token')
-    setUser(null)
+    setUser(null); setVendeur(null)
     navigate('pokedex')
   }
 
@@ -238,155 +595,202 @@ export default function App() {
     fetch(`${API}/api/pokemon?limit=1350`)
       .then((r) => { if (!r.ok) throw new Error(); return r.json() })
       .then(setPokemonList)
-      .catch(() => setError('Impossible de charger les Pokémon. Vérifiez que le serveur est démarré.'))
+      .catch(() => setError('Le Pokédex n\'a pas pu être chargé : vérifie que le serveur est démarré (npm run server).'))
       .finally(() => setLoading(false))
   }, [])
 
+  // Sur petit écran la navigation défile : on garde l'onglet actif visible.
   useEffect(() => {
-    setSelectedDetail(pokemonList.find((p) => p.id === selectedId) || null)
-  }, [selectedId, pokemonList])
+    document.querySelector('header nav [aria-current="page"]')?.scrollIntoView({ inline: 'center', block: 'nearest' })
+  }, [page])
 
-  const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase()
-    if (!q) return pokemonList
-    return pokemonList.filter(
-      (p) => p.name.includes(q) || (p.name_fr && p.name_fr.toLowerCase().includes(q)) || String(p.id) === q
-    )
-  }, [pokemonList, search])
+  // Indicateur jaune de la navigation : il glisse jusqu'à l'onglet actif.
+  const navRef = useRef(null)
+  const [indic, setIndic] = useState(null)
+  useLayoutEffect(() => {
+    const placer = () => {
+      const b = navRef.current?.querySelector('[aria-current="page"]')
+      setIndic(b ? { left: b.offsetLeft, width: b.offsetWidth } : null)
+    }
+    placer()
+    // La largeur des onglets change quand la police finit de charger ou que la
+    // barre passe sur deux lignes : on recale la pastille à chaque fois.
+    const ro = new ResizeObserver(placer)
+    if (navRef.current) {
+      ro.observe(navRef.current)
+      navRef.current.querySelectorAll('button').forEach((b) => ro.observe(b))
+    }
+    document.fonts?.ready.then(placer)
+    return () => ro.disconnect()
+  }, [page])
 
-  useEffect(() => setDisplayCount(60), [search])
+  // Apparition au défilement des blocs marqués data-reveal, y compris ceux
+  // qui arrivent après le chargement des données.
+  useEffect(() => {
+    if (!('IntersectionObserver' in window)) return
+    const io = new IntersectionObserver((entrees) => {
+      for (const e of entrees) if (e.isIntersecting) { e.target.classList.add('is-visible'); io.unobserve(e.target) }
+    }, { rootMargin: '0px 0px -8% 0px', threshold: 0.08 })
+    const scanner = () => document.querySelectorAll('main [data-reveal]:not(.reveal)').forEach((el) => { el.classList.add('reveal'); io.observe(el) })
+    scanner()
+    const mo = new MutationObserver(scanner)
+    const main = document.querySelector('main')
+    if (main) mo.observe(main, { childList: true, subtree: true })
+    return () => { io.disconnect(); mo.disconnect() }
+  }, [page, param])
 
-  const visiblePokemon = filtered.slice(0, displayCount)
+  const selected = pokemonList.find((p) => p.id === selectedId) || null
+  const goLogin = () => navigate('auth')
+  const pending = vendeur?.nb_en_attente || 0
+  const nonLus = useNonLus(user ? token : null)
+  const admin = !!vendeur?.is_admin
+  const nav = NAV.filter((n) => !n.admin || admin)
 
   return (
-    <div className="min-h-screen">
-      {/* ── Header ── */}
-      <header className="sticky top-0 z-40 bg-poke-dark shadow-xl">
-        <div className="max-w-7xl mx-auto px-3 h-14 flex items-center gap-2">
-          {/* Logo */}
-          <button
-            className="flex items-center gap-2 shrink-0 mr-2 cursor-pointer"
-            onClick={() => navigate('pokedex')}
-            title="PokéTracker"
-          >
-            <PokéballIcon size={26} />
-            <span className="font-bold text-white text-base tracking-tight hidden sm:block">PokéTracker</span>
+    <div className="min-h-screen flex flex-col">
+      <header className="sticky top-0 z-40 bg-nuit text-white border-b border-white/10">
+        <div className="liseret-holo" aria-hidden />
+        <div className="max-w-[92rem] mx-auto px-4 sm:px-6 h-14 lg:h-16 flex items-center gap-x-3">
+          <button className="secousse shrink-0 mr-2 cursor-pointer" onClick={() => navigate('pokedex')} aria-label="Accueil PokeStars">
+            <LogoPokeStars size={32} className="[&>span:last-child]:hidden min-[360px]:[&>span:last-child]:inline" />
           </button>
 
-          {/* Nav */}
-          <nav className="flex gap-0.5 overflow-x-auto flex-1">
-            {NAV.map((n) => (
-              <button
-                key={n.id}
-                onClick={() => navigate(n.id)}
-                className={`px-3 py-1.5 rounded-full text-sm font-semibold whitespace-nowrap transition-colors cursor-pointer ${
-                  page === n.id
-                    ? 'bg-poke-yellow text-poke-dark'
-                    : 'text-white/70 hover:text-white hover:bg-white/10'
-                }`}
-              >
+          <nav ref={navRef} className="relative hidden lg:flex gap-0.5 overflow-x-auto flex-1" aria-label="Navigation principale">
+            <span aria-hidden className="nav-indicateur absolute top-1/2 h-9 rounded-full bg-poke-yellow"
+              style={{ transform: `translate(${indic?.left ?? 0}px, -50%)`, width: indic?.width ?? 0, opacity: indic ? 1 : 0 }} />
+            {nav.map((n) => (
+              <button key={n.id} onClick={() => navigate(n.id)} aria-current={page === n.id ? 'page' : undefined}
+                className={`group relative z-10 px-3 lg:px-2 2xl:px-3 py-2 rounded-full text-sm font-semibold whitespace-nowrap transition-colors duration-300 cursor-pointer ${
+                  n.deco ? 'inline-flex items-center gap-1.5 ' : ''}${
+                  page === n.id ? 'text-on-accent' : 'text-white/70 hover:text-white hover:bg-white/10'}`}>
+                {n.deco && <PokeBallDeco />}
                 {n.label}
               </button>
             ))}
           </nav>
 
-          {/* User */}
-          <div className="shrink-0 ml-1">
+          <div className="shrink-0 flex items-center gap-1.5 ml-auto">
+            <ThemeSwitcher />
+            {user && <BoutonLikes actif={page === 'likes'} />}
+            {user && <BoutonPortefeuille actif={page === 'portefeuille'} />}
+            {user && (
+              <a href="/messages" aria-current={page === 'messages' ? 'page' : undefined} title="Messages"
+                className={`relative inline-flex items-center gap-2 px-3 py-2 rounded-full text-sm font-semibold whitespace-nowrap transition-colors ${
+                  page === 'messages' ? 'bg-surface text-ink' : 'text-white/80 hover:text-white hover:bg-white/10'}`}>
+                <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden><path d="M4 5h16v11H8l-4 4V5Z" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" /></svg>
+                <span className="hidden 2xl:inline">Messages</span>
+                {nonLus > 0 && (
+                  <span key={nonLus} className="absolute -top-1 -right-1 min-w-5 h-5 px-1 rounded-full bg-poke-red text-white text-xs font-bold flex items-center justify-center pop tabular" aria-label={`${nonLus} message${nonLus > 1 ? 's' : ''} non lu${nonLus > 1 ? 's' : ''}`}>{nonLus}</span>
+                )}
+              </a>
+            )}
+            {/* Téléphone et tablette : connexion visible, le reste passe dans le menu. */}
+            {!user && (
+              <button onClick={goLogin} className={`lg:hidden btn btn-sm ${page === 'auth' ? 'btn-primary' : ''} border-white`}>Connexion</button>
+            )}
+            <button onClick={() => setMenuOuvert(true)} aria-expanded={menuOuvert} aria-controls="menu-mobile"
+              className="lg:hidden relative w-10 h-10 -mr-1.5 rounded-full flex items-center justify-center cursor-pointer hover:bg-white/10 transition-colors">
+              <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg>
+              <span className="sr-only">Ouvrir le menu</span>
+              {pending > 0 && <span className="absolute top-1 right-1 w-2.5 h-2.5 rounded-full bg-poke-red ring-2 ring-nuit" aria-hidden />}
+            </button>
             {user ? (
-              <div className="flex items-center gap-2">
-                <span className="text-white/60 text-sm hidden md:block truncate max-w-28">
-                  {user.pseudo || user.email?.split('@')[0]}
-                </span>
-                <button
-                  onClick={handleLogout}
-                  className="px-3 py-1.5 rounded-full text-xs font-semibold text-white/70 hover:text-white hover:bg-white/10 cursor-pointer transition-colors whitespace-nowrap"
-                >
+              <div className="hidden lg:contents">
+                <button onClick={() => navigate('vendeur')} aria-current={page === 'vendeur' ? 'page' : undefined}
+                  className={`relative px-3 py-2 rounded-full text-sm font-semibold whitespace-nowrap cursor-pointer transition-colors ${
+                    page === 'vendeur' ? 'bg-surface text-ink' : 'bg-white/10 hover:bg-white/20'}`}>
+                  {vendeur?.is_vendeur ? <><span className="hidden 2xl:inline">Espace </span>vendeur</> : 'Mon espace'}
+                  {pending > 0 && (
+                    <span className="absolute -top-1 -right-1 min-w-5 h-5 px-1 rounded-full bg-poke-red text-white text-xs font-bold flex items-center justify-center pop halo tabular">{pending}</span>
+                  )}
+                </button>
+                <a href="/compte" aria-current={page === 'compte' ? 'page' : undefined} title="Mon compte"
+                  className="hidden 2xl:block text-white/60 hover:text-white text-sm truncate max-w-28 ml-1">{pseudoOf(vendeur || user)}</a>
+                <button onClick={handleLogout} className="px-3 py-2 rounded-full text-sm font-semibold text-white/70 hover:text-white hover:bg-white/10 cursor-pointer transition-colors whitespace-nowrap">
                   Déconnexion
                 </button>
               </div>
             ) : (
-              <button
-                onClick={() => navigate('auth')}
-                className={`px-3 py-1.5 rounded-full text-sm font-semibold whitespace-nowrap transition-colors cursor-pointer ${
-                  page === 'auth' ? 'bg-poke-yellow text-poke-dark' : 'text-white/70 hover:text-white hover:bg-white/10'
-                }`}
-              >
-                Connexion
-              </button>
+              <button onClick={goLogin} className={`hidden lg:inline-flex btn btn-sm ${page === 'auth' ? 'btn-primary' : ''} border-white`}>Connexion</button>
             )}
           </div>
         </div>
       </header>
 
-      {/* ── Content ── */}
-      <main className="max-w-5xl mx-auto px-4 sm:px-6">
-        {/* Pokédex */}
-        {page === 'pokedex' && selectedDetail && (
-          <PokemonDetailPage pokemon={selectedDetail} onBack={() => setSelectedId(null)} />
+      {menuOuvert && (
+        <MenuMobile nav={nav} page={page} user={user} vendeur={vendeur} pending={pending} nonLus={nonLus}
+          onNavigate={(id) => { setMenuOuvert(false); navigate(id) }}
+          onLogin={() => { setMenuOuvert(false); goLogin() }}
+          onLogout={() => { setMenuOuvert(false); handleLogout() }}
+          onClose={() => setMenuOuvert(false)} />
+      )}
+
+      <main key={page + (param ?? '') + (selectedId ?? '')} className="max-w-7xl w-full mx-auto px-4 sm:px-6 flex-1 page-in">
+        {page === 'pokedex' && (selected
+          ? <PokemonDetailPage pokemon={selected} onBack={() => enTransition(() => setSelectedId(null))} token={token} onLogin={goLogin} onNavigate={navigate} />
+          : <Pokedex pokemonList={pokemonList} loading={loading} error={error} onSelect={(id) => { enTransition(() => setSelectedId(id)); window.scrollTo(0, 0) }} onNavigate={navigate}
+            onOuvrirCarte={(c) => setCarteOuverte({ id: c.id, name: c.nom, image: c.image, imageHigh: c.image, setName: c.extension, number: c.numero })} />)}
+
+        {page === 'marketplace' && (
+          <MarketplacePage user={user} token={token} vendeur={vendeur} onLogin={goLogin}
+            onPublish={() => navigate('publier')} onBecomeSeller={() => navigate('vendeur')} />
         )}
+        {page === 'bourse' && <BoursePage user={user} token={token} onLogin={goLogin} onMarketplace={() => navigate('marketplace')} />}
+        {page === 'portefeuille' && <PortefeuillePage token={token} user={user} vendeur={vendeur} onLogin={goLogin} onMarketplace={() => navigate('marketplace')} />}
+        {page === 'vendeur' && (user
+          ? <VendeurPage user={user} token={token} vendeur={vendeur} onVendeurChange={refreshVendeur}
+              onPublish={() => navigate('publier')} onMarketplace={() => navigate('marketplace')} />
+          : <AuthPage onLogin={(u) => { setUser(u); navigate('vendeur') }} />)}
+        {page === 'publier' && (!user ? <AuthPage onLogin={handleLogin} /> : vendeur && !vendeur.is_vendeur ? (
+          <Empty title="Active ton profil vendeur pour publier" action={<button onClick={() => navigate('vendeur')} className="btn btn-primary">Devenir vendeur</button>}>
+            Le profil vendeur affiche ton pseudo sur tes annonces et te donne accès aux commandes.
+          </Empty>
+        ) : (
+          <PublierAnnoncePage token={token} itemId={param} onPublished={() => { refreshVendeur(); navigate('vendeur') }} onBack={() => window.history.back()} />
+        ))}
 
-        {page === 'pokedex' && !selectedDetail && (
-          <>
-            <div className="flex flex-col items-center gap-4 py-8">
-              <h1 className="text-4xl font-bold">⚡ Pokédex</h1>
-              <input
-                className="w-full max-w-md px-4 py-3 rounded-full border-2 border-gray-300 bg-white outline-none shadow-sm focus:border-poke-dark transition-colors"
-                type="text"
-                placeholder="Rechercher par nom ou numéro..."
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-              />
-            </div>
-
-            {loading && (
-              <div className="grid grid-cols-[repeat(auto-fill,minmax(155px,1fr))] gap-4">
-                {Array.from({ length: 12 }).map((_, i) => <PokémonSkeleton key={i} />)}
-              </div>
-            )}
-            {error && <p className="text-center text-lg my-8 text-red-700">{error}</p>}
-
-            {!loading && !error && (
-              <>
-                <div className="grid grid-cols-[repeat(auto-fill,minmax(155px,1fr))] gap-4">
-                  {visiblePokemon.map((p) => (
-                    <PokemonCard key={p.id} pokemon={p} onSelect={setSelectedId} />
-                  ))}
-                </div>
-
-                {filtered.length > displayCount && (
-                  <div className="text-center my-8">
-                    <button
-                      onClick={() => setDisplayCount((c) => c + 60)}
-                      className="px-8 py-3 rounded-full border-2 border-poke-dark bg-white font-bold hover:bg-poke-yellow transition-colors cursor-pointer shadow-sm"
-                    >
-                      Voir {Math.min(60, filtered.length - displayCount)} de plus
-                      <span className="ml-2 text-gray-400 font-normal text-sm">({displayCount} / {filtered.length})</span>
-                    </button>
-                  </div>
-                )}
-
-                {filtered.length === 0 && (
-                  <div className="text-center my-12 text-gray-400">
-                    <div className="text-4xl mb-3">🔍</div>
-                    <p className="font-semibold text-gray-600">Aucun Pokémon trouvé pour « {search} »</p>
-                  </div>
-                )}
-              </>
-            )}
-          </>
+        {page === 'items' && <ItemsPage token={token} user={user} onLogin={goLogin} />}
+        {page === 'plus-value' && <PlusValuePage token={token} user={user} onLogin={goLogin} />}
+        {(page === 'add' || page === 'referentiel' || page === 'verifications') && !admin && (
+          <Empty title="Réservé aux administrateurs">Cette page n'est accessible qu'aux comptes admin de PokeStars.</Empty>
         )}
-
-        {page === 'items' && <ItemsPage token={token} user={user} onLogin={() => navigate('auth')} />}
-        {page === 'plus-value' && <PlusValuePage token={token} user={user} onLogin={() => navigate('auth')} />}
-        {page === 'add' && <AddItemPage token={token} user={user} onItemAdded={() => navigate('items')} onLogin={() => navigate('auth')} />}
-        {page === 'catalogue' && <CataloguePage token={token} user={user} onLogin={() => navigate('auth')} />}
-        {page === 'referentiel' && <ReferentielPage />}
+        {page === 'add' && admin && <AddItemPage token={token} user={user} onItemAdded={() => navigate('items')} onLogin={goLogin} />}
+        {page === 'catalogue' && <CataloguePage token={token} user={user} admin={admin} onLogin={goLogin} />}
+        {page === 'referentiel' && admin && <ReferentielPage token={token} />}
+        {page === 'verifications' && admin && <VerificationsPage token={token} />}
+        {page === 'messages' && <MessagesPage token={token} user={user} param={param} onLogin={goLogin} />}
         {page === 'auth' && <AuthPage onLogin={handleLogin} />}
-        {page === 'bourse' && <BoursePage user={user} token={token} onPublish={() => navigate('publier')} />}
-        {page === 'publier' && (
-          <PublierAnnoncePage token={token} onPublished={() => navigate('bourse')} onBack={() => navigate('bourse')} />
+        {page === 'securite' && <SecuritePage />}
+        {page === 'legal' && <LegalPage doc={param} />}
+        {page === 'compte' && <ComptePage token={token} onLogin={goLogin} onLogout={handleLogout} />}
+        {page === 'reinitialiser' && <ReinitialiserPage jeton={param} onDone={goLogin} />}
+        {page === 'rachat' && <RachatPage token={token} user={user} admin={admin} param={param} onLogin={goLogin} />}
+        {page === 'annonce' && param && (
+          <AnnoncePage id={param} user={user} token={token} onLogin={goLogin} onRetour={() => navigate('marketplace')} />
         )}
+        {page === 'likes' && <LikesPage token={token} user={user} onLogin={goLogin} onMarketplace={() => navigate('marketplace')} />}
+        {page === 'releve-ebay' && <ReleveEbayPage token={token} onLogin={goLogin} onOuvrirCarte={setCarteOuverte} />}
       </main>
+
+      {carteOuverte && (
+        <CarteDetail carte={carteOuverte} token={token} onLogin={goLogin} onClose={() => setCarteOuverte(null)}
+          onBourse={() => { setCarteOuverte(null); navigate('bourse') }} />
+      )}
+
+      <footer className="border-t border-line mt-8">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6 flex flex-wrap gap-x-6 gap-y-2 text-sm text-ink-soft">
+          <LogoPokeStars size={22} className="text-ink" />
+          <span>Cours établis à partir des ventes conclues entre membres.</span>
+          <a href="/securite" className="hover:text-ink underline">Règles de sécurité</a>
+          <a href="/rachat" className="hover:text-ink underline">Rachat de collection</a>
+          <a href="/legal/cgu" className="hover:text-ink underline">CGU / CGV</a>
+          <a href="/legal/confidentialite" className="hover:text-ink underline">Confidentialité</a>
+          <a href="/legal/mentions" className="hover:text-ink underline">Mentions légales</a>
+          {user && <a href="/compte" className="hover:text-ink underline">Mon compte</a>}
+          <span className="sm:ml-auto">Pokémon et ses marques appartiennent à leurs détenteurs respectifs.</span>
+        </div>
+      </footer>
+      <AideChat />
     </div>
   )
 }

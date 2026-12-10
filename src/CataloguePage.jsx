@@ -1,7 +1,15 @@
 import { useEffect, useState } from 'react'
 import { API } from './api.js'
+import { BOOSTER_MAP, BOOSTER_ILLUSTRATIONS } from './boosters-photos.js'
+import ChoixIllustrationsBooster from './ChoixIllustrationsBooster.jsx'
 import SetPage from './SetPage.jsx'
+import { Segmented, Empty, Modal, Holo, api, euro } from './ui.jsx'
+import { ArticleImage, Vitrine } from './market.jsx'
+import { memoriserRecherche, memoriserCardmarket, InstallationBouton } from './ReleveEbay.jsx'
 import AddToCollectionButton from './AddToCollectionButton.jsx'
+import BoiteDemiDisplay3D, { usePhotoRecadree } from './BoiteDemiDisplay3D.jsx'
+import { viaProxy } from './Scene3D.jsx'
+import { prixLancement, estRecent } from './prixLancement.js'
 
 // Extrait le setId depuis une URL logo TCGdex :
 // https://assets.tcgdex.net/fr/me/me04/logo.webp → 'me04'
@@ -16,9 +24,23 @@ function setIdFromLogo(url) {
 // Construit l'URL du logo TCGdex depuis un setId (ex: base1 → .../fr/base/base1/logo.png)
 function logoUrlFromSetId(setId, lang = 'fr') {
   if (!setId) return null
-  const prefix = setId.match(/^([a-z]+)/)?.[1]
+  // Générations et Double Danger sont rangés par TCGdex dans le bloc xy.
+  const prefix = /^(g1|dc1)$/.test(setId) ? 'xy' : setId.match(/^([a-z]+)/)?.[1]
   if (!prefix) return null
   return `https://assets.tcgdex.net/${lang}/${prefix}/${setId}/logo.png`
+}
+
+// Logos d'extension absents ou mal servis par TCGdex, copiés de Pokécardex
+// dans public/images/logos/ : affichés sous la photo à la place du nom.
+const LOGOS_LOCAUX = {
+  me06: '/images/logos/me06.png',       // Règne Delta (sorti le 06/11/2026)
+  'swsh4.5': '/images/logos/swsh4.5.png', // Destinées Radieuses : TCGdex n'a que l'anglais (Shining Fates)
+  'swsh4.5sv': '/images/logos/swsh4.5.png', // idem, ETB rattachée au Coffre Étincelant
+  swsh3: '/images/logos/swsh3.png',     // Ténèbres Embrasées : celui de TCGdex a un fond blanc
+  cel25: '/images/logos/cel25.png',     // Célébrations (25 ans) : TCGdex le range sous swsh/, pas cel/
+  '30th': '/images/logos/30th.png',     // 30e Anniversaire : pas encore de logo chez TCGdex
+  g1: '/images/logos/g1.png',           // Générations (20 ans) : TCGdex le range sous xy/, pas g/ (logo Poképédia)
+  dc1: '/images/logos/dc1.png',         // Double Danger : idem, sous xy/ (logo Poképédia)
 }
 
 // Mapping ETB nom → { logo TCGdex, nom de série }
@@ -29,6 +51,7 @@ const ETB_LOGO_MAP = {
   // SERIE_BY_PREFIX (regex alpha uniquement) : fond neutre par défaut,
   // sans conséquence puisque ce champ "serie" n'est de toute façon pas lu.
   'ETB — 30e Anniversaire':                       { logo: null, serie: '30e Anniversaire' },
+  'ETB — La Voie du Maître': 'https://cdn.shopify.com/s/files/1/0798/3313/7485/files/ProductUltimate20482048-8.png?v=1755041139&width=900',
   'ETB — Écarlate et Violet':                     { logo: 'https://assets.tcgdex.net/fr/sv/sv01/logo.webp',     serie: 'Écarlate et Violet' },
   'ETB — Écarlate et Violet — Miraidon':          { logo: 'https://assets.tcgdex.net/fr/sv/sv01/logo.webp',     serie: 'Écarlate et Violet' },
   'ETB — Évolutions à Paldea':                    { logo: 'https://assets.tcgdex.net/fr/sv/sv02/logo.webp',     serie: 'Écarlate et Violet' },
@@ -74,6 +97,7 @@ const ETB_LOGO_MAP = {
   'ETB — Tempête Céleste':                        { logo: 'https://assets.tcgdex.net/fr/sm/sm7/logo.webp',        serie: 'Soleil et Lune' },
   'ETB — Tonnerre Perdu':                         { logo: 'https://assets.tcgdex.net/fr/sm/sm8/logo.webp',        serie: 'Soleil et Lune' },
   'ETB — Ultra-Prisme':                           { logo: 'https://assets.tcgdex.net/fr/sm/sm5/logo.webp',        serie: 'Soleil et Lune' },
+  'ETB — Ultra-Prisme — Necrozma Crinière du Couchant': { logo: 'https://assets.tcgdex.net/fr/sm/sm5/logo.webp',  serie: 'Soleil et Lune' },
   'ETB — Méga-Évolution':                         { logo: 'https://assets.tcgdex.net/fr/me/me01/logo.webp',      serie: 'Méga-Évolution' },
   'ETB — Méga-Évolution — Méga-Lucario':          { logo: 'https://assets.tcgdex.net/fr/me/me01/logo.webp',      serie: 'Méga-Évolution' },
   'ETB — Flammes Fantasmagoriques':               { logo: 'https://assets.tcgdex.net/fr/me/me02/logo.webp',      serie: 'Méga-Évolution' },
@@ -93,25 +117,26 @@ const LP = 'https://cdn.shopify.com/s/files/1/0637/5863/1152/files/'
 // Photos boîte ETB officielle (priorité sur logo de série)
 const ETB_BOX_MAP = {
   'ETB — 30e Anniversaire':                      UJ + '32960.jpg', // sortie mondiale simultanée 16/09/2026
+  'ETB — La Voie du Maître': 'https://cdn.shopify.com/s/files/1/0798/3313/7485/files/ProductUltimate20482048-8.png?v=1755041139&width=900',
   // ── Écarlate et Violet ──────────────────────────────────────────────────
   'ETB — Écarlate et Violet':                    'https://hikarudistribution.com/cdn/shop/files/ETBEV01Koraidon.png?v=1756395827&width=1214',
   'ETB — Écarlate et Violet — Miraidon':         'https://hikarudistribution.com/cdn/shop/files/ETBEV01Miraidon.png?v=1756395159&width=1214',
   'ETB — Évolutions à Paldea':                   BT + '69760-product_main/etb-pokemon-ev02-evolutions-a-paldea.jpg',
   'ETB — Flammes Obsidiennes':                   BT + '69751-product_main/etb-pokemon-ev03-flammes-obsidiennes.jpg',
-  'ETB — 151':                                   BT + '69768-product_main/etb-pokemon-ev35-151.jpg',
+  'ETB — 151':                                   'https://cdn.shopify.com/s/files/1/0798/3313/7485/files/ETB_151.png?v=1757181645&width=900',
   'ETB — Faille Paradoxe':                       'https://hikarudistribution.com/cdn/shop/files/etb-faille-paradoxe-ev-4.png?v=1730971252&width=1214',
   'ETB — Faille Paradoxe — Rugissement de Lune': 'https://hikarudistribution.com/cdn/shop/files/CoffretDresseurd_Elite_FailleParadoxe-ETBEV04.png?v=1757063565&width=1214',
   'ETB — Destinées de Paldea':                   BT + '69765-product_main/etb-pokemon-ev45-destinees-de-paldea.jpg',
   'ETB — Forces Temporelles':                    'https://hikarudistribution.com/cdn/shop/files/CoffretDresseurd_Elite-ETB-ForcesTemporelles-EV05-Francais.png?v=1756398114&width=1214',
   'ETB — Forces Temporelles — Phyllali de Fer':  'https://hikarudistribution.com/cdn/shop/files/ProductUltimate20482048-2_64f0a776-f456-4673-a166-55e885237bc3.png?v=1756398484&width=1214',
-  'ETB — Mascarade Crépusculaire':               BT + '69747-product_main/etb-pokemon-ev06-mascarade-crepusculaire.jpg',
-  'ETB — Couronne Stellaire':                    BT + '69766-product_main/etb-pokemon-ev07-couronne-stellaire.jpg',
-  'ETB — Étincelles Déferlantes':                BT + '69761-product_main/etb-pokemon-ev08-etincelles-deferlantes.jpg',
-  'ETB — Évolutions Prismatiques':               BT + '69759-product_main/etb-pokemon-ev85-evolutions-prismatiques.jpg',
-  'ETB — Aventures Ensemble':                    BT + '69767-product_main/etb-pokemon-ev09-aventures-ensemble.jpg',
-  'ETB — Rivalités Destinées':                   BT + '69748-product_main/etb-pokemon-ev10-rivalites-destinees.jpg',
-  'ETB — Flamme Blanche':                        BT + '69753-product_main/etb-pokemon-ev105r-flamme-blanche.jpg',
-  'ETB — Foudre Noire':                          BT + '69750-product_main/etb-pokemon-ev105z-foudre-noire.jpg',
+  'ETB — Mascarade Crépusculaire':               'https://cdn.shopify.com/s/files/1/0798/3313/7485/files/ProductUltimate20482048_f35777d0-933f-4e3e-be9a-a3b420d57271.png?v=1756398889&width=900',
+  'ETB — Couronne Stellaire':                    'https://cdn.shopify.com/s/files/1/0798/3313/7485/files/Coffretdresseursd_elite-EvolutionsPrismatiqueETBEV8.5-2.png?v=1756990759&width=900',
+  'ETB — Étincelles Déferlantes':                'https://cdn.shopify.com/s/files/1/0798/3313/7485/files/etb-ev8-etincelles-deferlentes.png?v=1729127959&width=900',
+  'ETB — Évolutions Prismatiques':               'https://cdn.shopify.com/s/files/1/0798/3313/7485/files/Coffret_dresseurs_d_elite_-_Evolutions_Prismatique_ETB_EV8.5_9e1bbc5a-e096-4cd7-82dd-9b0e1a01d67f.png?v=1757063502&width=900',
+  'ETB — Aventures Ensemble':                    'https://cdn.shopify.com/s/files/1/0798/3313/7485/files/etb-EV9_7032762a-73b6-43c7-aeee-bf57ec69b2ec.jpg?v=1740509789&width=900',
+  'ETB — Rivalités Destinées':                   'https://cdn.shopify.com/s/files/1/0798/3313/7485/files/Product_Ultimate_20482048_fcf14b10-9a3b-4bd0-92ce-514c007695bf.png?v=1756989985&width=900',
+  'ETB — Flamme Blanche':                        'https://cdn.shopify.com/s/files/1/0798/3313/7485/files/Coffret_Dresseur_d_Elite_Foudre_Noire_Flamme_Blanche_-_EV10.5_43da3559-2f26-4988-96f5-2d7201b428e9.png?v=1757063640&width=900',
+  'ETB — Foudre Noire':                          'https://cdn.shopify.com/s/files/1/0798/3313/7485/files/Coffret_Dresseur_d_Elite_Foudre_Noire_Flamme_Blanche_-_EV10.5-2.png?v=1757063606&width=900',
   // ── Épée et Bouclier ────────────────────────────────────────────────────
   // Deux illustrations pour ce set : Zamazenta (rouge sur bleu) et Zacian (bleu sur rouge)
   'ETB — Épée et Bouclier':                      'https://hikarudistribution.com/cdn/shop/files/Product_Ultimate_20482048-12_0272cc6d-0976-4864-b378-7c43fa7686bf.png?v=1757067651&width=1214',
@@ -149,10 +174,11 @@ const ETB_BOX_MAP = {
   // ── Méga-Évolution ──────────────────────────────────────────────────────
   'ETB — Méga-Évolution':                        'https://hikarudistribution.com/cdn/shop/files/MegaEvolutionetbgardevoir.png?v=1760511831&width=1214',
   'ETB — Méga-Évolution — Méga-Lucario':         'https://hikarudistribution.com/cdn/shop/files/MegaEvolutionetbLucario.png?v=1760511820&width=1214',
-  'ETB — Flammes Fantasmagoriques':              BT + '69705-product_main/etb-pokemon-flammes-fantasmagoriques-me02.jpg',
-  'ETB — Héros Transcendants':                   BT + '76253-product_main/etb-pokemon-heros-transcendants-me025.jpg',
-  'ETB — Équilibre Parfait':                     BT + '76729-product_main/etb-pokemon-equilibre-parfait-me03.jpg',
-  'ETB — Chaos Ascendant':                       BT + '80536-product_main/etb-pokemon-chaos-ascendant-me04.jpg',
+  'ETB — Flammes Fantasmagoriques':              'https://cdn.shopify.com/s/files/1/0798/3313/7485/files/CoffretDresseurd_Elite_ETBMega-Evolution-FlammesFantasmagoriques_ME2_Francais-2.png?v=1763314894&width=900',
+  'ETB — Héros Transcendants':                   'https://cdn.shopify.com/s/files/1/0798/3313/7485/files/etbherostranscendants.png?v=1763708169&width=900',
+  'ETB — Équilibre Parfait':                     'https://cdn.shopify.com/s/files/1/0798/3313/7485/files/CoffretDresseurd_EliteMega-Evolution-EquilibreParfaiteETBFR_589a42fb-0233-4a37-ba43-f555815f6122.png?v=1773140532&width=900',
+  // UltraJeux : la photo Blazingtail avait un fond gris-bleu et la boîte n'en occupait qu'une petite partie.
+  'ETB — Chaos Ascendant':                       UJ + '32486.jpg',
   'ETB — Nuit Noire':                            BT + '85210-product_main/etb-pokemon-nuit-noire-me05.jpg',
 }
 
@@ -164,30 +190,31 @@ const ETB_BOX_MAP = {
 // antérieures à Épée et Bouclier 6 sont épuisées et gardent donc leur logo.
 const DISPLAY_BOX_MAP = {
   // ── Méga-Évolution ──────────────────────────────────────────────────────
+  'Display — Règne Delta':                BT + '122689-product_main/display-pokemon-me06-regne-delta.jpg',
   'Display — Nuit Noire':                 BT + '85201-product_main/display-pokemon-nuit-noire-me05.jpg',
   'Display — Chaos Ascendant':            BT + '80537-product_main/display-pokemon-chaos-ascendant-me04.jpg',
-  'Display — Équilibre Parfait':          BT + '76731-product_main/display-pokemon-equilibre-parfait-me03.jpg',
+  'Display — Équilibre Parfait':          'https://cdn.shopify.com/s/files/1/0798/3313/7485/files/DisplayME03equilibreparfaitFR.png?v=1773140377&width=900',
   'Display — Flammes Fantasmagoriques':   BT + '69715-product_main/display-pokemon-flammes-fantasmagoriques-me02.jpg',
-  'Display — Méga-Évolution':             BT + '69780-product_main/display-pokemon-mega-evolution-me01.jpg',
+  'Display — Méga-Évolution':             'https://cdn.shopify.com/s/files/1/0798/3313/7485/files/Pokemon_Displayaveccartepromo_Mega-Evolution_ME01_Boitede36boostersenfrancais.png?v=1763392043&width=900',
   // ── Écarlate et Violet ──────────────────────────────────────────────────
-  'Display — Rivalités Destinées':        BT + '70075-product_main/display-pokemon-ev10-rivalites-destinees.jpg',
-  'Display — Aventures Ensemble':         BT + '70085-product_main/display-pokemon-ev09-aventures-ensemble.jpg',
+  'Display — Rivalités Destinées':        'https://cdn.shopify.com/s/files/1/0798/3313/7485/files/Copie_de_Product_Ultimate_2-3.png?v=1757005616&width=900',
+  'Display — Aventures Ensemble':         'https://cdn.shopify.com/s/files/1/0798/3313/7485/files/Product_Ultimate_20482048_4507803f-aa75-40c9-b032-ebfbe1e20580.png?v=1757005360&width=900',
   'Display — Étincelles Déferlantes':     BT + '70082-product_main/display-pokemon-ev08-etincelles-deferlantes.jpg',
-  'Display — Couronne Stellaire':         BT + '70084-product_main/display-pokemon-ev07-couronne-stellaire.jpg',
-  'Display — Mascarade Crépusculaire':    BT + '70076-product_main/display-pokemon-ev06-mascarade-crepusculaire.jpg',
-  'Display — Forces Temporelles':         BT + '70077-product_main/display-pokemon-ev05-forces-temporelles.jpg',
-  'Display — Faille Paradoxe':            BT + '70080-product_main/display-pokemon-ev04-faille-paradoxe.jpg',
+  'Display — Couronne Stellaire':         'https://cdn.shopify.com/s/files/1/0798/3313/7485/files/ProductUltimate20482048_4075a675-9122-491f-bd20-b845379f6e9d.png?v=1754641547&width=900',
+  'Display — Mascarade Crépusculaire':    'https://cdn.shopify.com/s/files/1/0798/3313/7485/files/ProductUltimate20482048-2_1bb3df30-d619-4afc-9da1-edc6ab122073.png?v=1754642156&width=900',
+  'Display — Forces Temporelles':         'https://cdn.shopify.com/s/files/1/0798/3313/7485/files/ProductUltimate20482048-3_01642a0b-be31-495e-9a31-f27c646a9ecc.png?v=1754642602&width=900',
+  'Display — Faille Paradoxe':            'https://cdn.shopify.com/s/files/1/0798/3313/7485/files/ProductUltimate20482048_758cdb9f-f28a-4876-9b61-f56ea6bdfab4.png?v=1754857160&width=900',
   'Display — Flammes Obsidiennes':        BT + '70079-product_main/display-pokemon-ev03-flammes-obsidiennes.jpg',
   'Display — Évolutions à Paldea':        BT + '70081-product_main/display-pokemon-ev02-evolutions-a-paldea.jpg',
   'Display — Écarlate et Violet':         BT + '70083-product_main/display-pokemon-ev01-ecarlate-et-violet-jcc.jpg',
   // ── Épée et Bouclier ────────────────────────────────────────────────────
-  'Display — Tempête Argentée':           BT + '70068-product_main/display-pokemon-eb12-tempete-argentee.jpg',
+  'Display — Tempête Argentée':           'https://cdn.shopify.com/s/files/1/0798/3313/7485/files/ProductUltimate20482048_1151edc0-bb16-4745-ba9f-ff7c10d5efe9.png?v=1754642916&width=900',
   'Display — Origine Perdue':             BT + '70072-product_main/display-pokemon-eb11-origine-perdue.jpg',
-  'Display — Astres Radieux':             BT + '70074-product_main/display-pokemon-eb10-astres-radieux.jpg',
-  'Display — Stars Étincelantes':         BT + '70078-product_main/display-pokemon-eb09-stars-etincelantes.jpg',
-  'Display — Poing de Fusion':            BT + '70071-product_main/display-pokemon-eb08-poing-de-fusion.jpg',
-  'Display — Évolution Céleste':          BT + '70073-product_main/display-pokemon-eb07-evolution-celeste.jpg',
-  'Display — Règne de Glace':             BT + '70070-product_main/display-pokemon-eb06-regne-de-glace.jpg',
+  'Display — Astres Radieux':             'https://cdn.shopify.com/s/files/1/0798/3313/7485/files/display-36-boosters-astres-radieux-carte-pokemon-vf.png?v=1730290044&width=900',
+  'Display — Stars Étincelantes':         'https://cdn.shopify.com/s/files/1/0798/3313/7485/files/ProductUltimate20482048_5e2dd4c0-89a4-4828-b62c-348dd2b554fa.png?v=1754856756&width=900',
+  'Display — Poing de Fusion':            'https://cdn.shopify.com/s/files/1/0798/3313/7485/files/CopiedeProductUltimate2-3_edd75443-7da9-4591-b3f1-2775fbd65252.png?v=1757011236&width=900',
+  'Display — Évolution Céleste':          'https://cdn.shopify.com/s/files/1/0798/3313/7485/files/Display-EvolutionCeleste-EB07-Francais.png?v=1757009738&width=900',
+  'Display — Règne de Glace':             'https://cdn.shopify.com/s/files/1/0798/3313/7485/files/Display-RegnedeGlace-EB06-Francais.png?v=1757009987&width=900',
   // Sets plus anciens, absents de blazingtail : photos pokemoncarte, contrôlées
   // une à une (boîte française, non inversée, fond blanc).
   'Display — Styles de combat':   PC + '6802-thickbox_default/booster-pokemon-display-36-boosters-eb05-styles-de-combat-fr.jpg',
@@ -318,15 +345,38 @@ const DISPLAY_BOX_MAP = {
 // comme sv10.5b/sv10.5w ("Unys", 8 tins) et me03/me04 ("Illumis", 10 tins) :
 // même image pour les deux fiches de chaque paire. Idem côté Épée et
 // Bouclier pour swsh10/swsh11 (display combiné "Pouvoir de Kanto", 10 tins).
+// Mini tins à l'unité (onglet Mini Tin → « Mini Tin seule ») : une mini tin
+// de l'extension, détourée, relevée le 22/11/2026 chez Snooop, cartes-pokemon.com,
+// MonPokeStore et Blazing Tail. Destinées de Paldea, Fable Nébuleuse et Zénith
+// Suprême : photo de la gamme (plusieurs mini tins). Les mini tins Illumis
+// valent pour Équilibre Parfait et Chaos Ascendant, Unova pour Foudre Noire et
+// Flamme Blanche. Pas de photo trouvée : Pokémon GO et les extensions sans mini tin.
+const SN = 'https://cdn.shopify.com/s/files/1/0891/8407/6099/files/'
+const MPS = 'https://cdn.shopify.com/s/files/1/0674/5099/5009/files/'
+const MINITIN_SEULE_MAP = {
+  'Mini Tin seule — 151':                    SN + 'pokemon-mini-tin-151-dracolosse.png?width=900',
+  'Mini Tin seule — Destinées Radieuses':    SN + 'pokemon-mini-tin-destinees-radieuses-celebi.png?width=900',
+  'Mini Tin seule — Méga-Évolution':         SN + 'pokemon-mini-tin-ME01-Mlucario.png?width=900',
+  'Mini Tin seule — Héros Transcendants':    SN + 'pokemon-mini-tin-me2.5-pikachu.png?width=900',
+  'Mini Tin seule — Évolutions Prismatiques': SN + 'pokemon-mini-tin-8.5-1.png?width=900',
+  'Mini Tin seule — Chaos Ascendant':        SN + 'pokemon-mini-tin-meganium.png?width=900',
+  'Mini Tin seule — Équilibre Parfait':      SN + 'pokemon-mini-tin-meganium.png?width=900',
+  'Mini Tin seule — Foudre Noire':           'https://cdn.shopify.com/s/files/1/0247/9525/0737/files/Mini-Tins-Foudre-Noir-Cartes-Pokemon.jpg?width=900',
+  'Mini Tin seule — Flamme Blanche':         'https://cdn.shopify.com/s/files/1/0247/9525/0737/files/Mini-Tins-Foudre-Noir-Cartes-Pokemon.jpg?width=900',
+  'Mini Tin seule — Destinées de Paldea':    MPS + 'Pokemon-MiniTins-EV4-5-Destinees-de-Paldea-monpokestore-2.jpg?width=900',
+  'Mini Tin seule — Fable Nébuleuse':        MPS + 'Pokemon-MiniTins-EV6-5-Fable-nebuleuse-monpokestore-1.jpg?width=900',
+  'Mini Tin seule — Zénith Suprême':         'https://www.blazingtail.fr/72599-zoom/pokemon-mini-tin-eb125-zenith-supreme-en-francais.jpg',
+}
+
 const MINITIN_BOX_MAP = {
   'Mini Tin — 151':                     UJ + '31126.jpg',
   'Mini Tin — Destinées de Paldea':     'https://missplaybros.com/wp-content/uploads/2025/11/Display-Mini-Tins-Destinees-de-Paldea-Pokemon-EV4.5.jpg',
   'Mini Tin — Flammes Obsidiennes':     HK + 'ProductUltimate20482048-3_a24c5f3f-d59f-4ed6-9a17-d6e758798018.png?v=1755161089&width=1214', // display combiné "Magnifique Paldéa" (8 tins, EV03+EV04)
   'Mini Tin — Faille Paradoxe':         HK + 'ProductUltimate20482048-3_a24c5f3f-d59f-4ed6-9a17-d6e758798018.png?v=1755161089&width=1214', // idem
-  'Mini Tin — Fable Nébuleuse':         'https://en.destocktcg.fr/assets/uploads/products/lot-de-10-mini-tin-fable-nebuleuse-fr-sv6-5-ev6-5-pokemon-669bd6f3a302e.jpg',
+  'Mini Tin — Fable Nébuleuse':         'https://cdn.shopify.com/s/files/1/0798/3313/7485/files/ProductUltimate20482048_82.png?v=1737998004&width=900',
   'Mini Tin — Évolutions Prismatiques': UJ + '29387.jpg', // Display de 8 Mini-Tin (thème Évoli, pas 10)
-  'Mini Tin — Foudre Noire':            'https://en.destocktcg.fr/assets/uploads/products/display-de-8-mini-tin-foudre-noire-flamme-blanche-fr-sv10-5-ev10-5-pokemon-687964c345764.jpg', // display combiné "Unys" (8 tins, EV10.5)
-  'Mini Tin — Flamme Blanche':          'https://en.destocktcg.fr/assets/uploads/products/display-de-8-mini-tin-foudre-noire-flamme-blanche-fr-sv10-5-ev10-5-pokemon-687964c345764.jpg', // idem
+  'Mini Tin — Foudre Noire':            'https://cdn.shopify.com/s/files/1/0798/3313/7485/files/ProductUltimate20482048-6_7f7d878f-d75b-4744-86b8-5261add9b4b8.png?v=1755168327&width=900', // display combiné "Unys" (8 tins, EV10.5)
+  'Mini Tin — Flamme Blanche':          'https://cdn.shopify.com/s/files/1/0798/3313/7485/files/ProductUltimate20482048-6_7f7d878f-d75b-4744-86b8-5261add9b4b8.png?v=1755168327&width=900', // idem
   'Mini Tin — Méga-Évolution':          UJ + '31142.jpg',
   'Mini Tin — Héros Transcendants':     UJ + '32077.jpg',
   'Mini Tin — Équilibre Parfait':       BT + '85226-product_main/pokemon-mini-tin-illumis-en-francais.jpg', // display combiné "Illumis" (10 tins, ME03+ME04)
@@ -366,14 +416,19 @@ const MINITIN_BOX_ZOOM = {
   'Mini Tin — Célébrations':            1.22, // ~65% larg. / ~92% haut. du cadre — photo pokemagic, faible marge
 }
 
+// Onglet Bundle, deux formats par extension (voir server/seed-bundles.js) :
+// « Display Bundle — X », la caisse de 10 bundles, et « Bundle — X », le
+// bundle seul de 6 boosters.
 const BUNDLE_BOX_MAP = {
-  'Bundle — 151':                    'https://en.destocktcg.fr/assets/uploads/products/151-display-de-10-bundles-pokemon-fr-151-sv3-5-ev3-5-677710c46a457.jpg',
-  'Bundle — Destinées de Paldea':    'https://en.destocktcg.fr/assets/uploads/products/destinees-de-paldea-display-de-10-bundles-pokemon-fr-sv4-5-ev4-5-677ef7af29cf1.jpg',
-  'Bundle — Fable Nébuleuse':        UJ + '27960.jpg', // Display de 10 Bundles (le 27959 était la boîte à l'unité)
-  'Bundle — Évolutions Prismatiques':'https://en.destocktcg.fr/assets/uploads/products/evolutions-prismatiques-display-de-10-bundles-pokemon-fr-sv8-5-ev8-5-6929f0843ffe9.jpg',
-  'Bundle — Foudre Noire':           UJ + '30854.jpg', // Display de 10 Bundles (le 30856 était la boîte à l'unité)
-  'Bundle — Flamme Blanche':         UJ + '30853.jpg', // Display de 10 Bundles (le 30855 était la boîte à l'unité)
-  'Bundle — Héros Transcendants':    UJ + '32403.jpg', // Display de 10 Bundles
+  // 151 et Évolutions Prismatiques : photos Snooop (Hikaru ne montrait que le
+  // bundle à l'unité).
+  'Display Bundle — 151':                    'https://cdn.shopify.com/s/files/1/0891/8407/6099/files/pokemon-display-10-bundles-mew-151.png?width=900',
+  'Display Bundle — Destinées de Paldea':    'https://en.destocktcg.fr/assets/uploads/products/destinees-de-paldea-display-de-10-bundles-pokemon-fr-sv4-5-ev4-5-677ef7af29cf1.jpg',
+  'Display Bundle — Fable Nébuleuse':        UJ + '27960.jpg', // Display de 10 Bundles (le 27959 était la boîte à l'unité)
+  'Display Bundle — Évolutions Prismatiques':'https://cdn.shopify.com/s/files/1/0891/8407/6099/files/pokemon-display-10-bundles-evolutions-prismatique.png?width=900',
+  'Display Bundle — Foudre Noire':           UJ + '30854.jpg', // Display de 10 Bundles (le 30856 était la boîte à l'unité)
+  'Display Bundle — Flamme Blanche':         UJ + '30853.jpg', // Display de 10 Bundles (le 30855 était la boîte à l'unité)
+  'Display Bundle — Héros Transcendants':    UJ + '32403.jpg', // Display de 10 Bundles
 }
 
 const BUNDLE_BOX_ZOOM = {
@@ -381,13 +436,27 @@ const BUNDLE_BOX_ZOOM = {
   // la caisse elle-même n'occupe que ~80% larg. / ~73% haut. du cadre carré
   // (marge au-dessus pour le couvercle relevé) — zoomées pour revenir à une
   // taille perçue proche des photos de boîte à l'unité (~85-100%).
-  'Bundle — 151':                     1.3,
-  'Bundle — Destinées de Paldea':     1.3,
-  'Bundle — Fable Nébuleuse':         1.3,
-  'Bundle — Évolutions Prismatiques': 1.3,
-  'Bundle — Foudre Noire':            1.3,
-  'Bundle — Flamme Blanche':          1.3,
-  'Bundle — Héros Transcendants':     1.3,
+  'Display Bundle — 151':                     1.3,
+  'Display Bundle — Destinées de Paldea':     1.3,
+  'Display Bundle — Fable Nébuleuse':         1.3,
+  'Display Bundle — Évolutions Prismatiques': 1.3,
+  'Display Bundle — Foudre Noire':            1.3,
+  'Display Bundle — Flamme Blanche':          1.3,
+  'Display Bundle — Héros Transcendants':     1.3,
+}
+
+// Bundle seul (6 boosters) : mêmes photos que l'onglet Kit AP, qui présente
+// cette même boîte à l'unité pour un plus grand nombre d'extensions.
+const BUNDLE_SEUL_MAP = {
+  'Bundle — 151':                     UJ + '24456.jpg',
+  'Bundle — Destinées de Paldea':     UJ + '26094.jpg',
+  'Bundle — Fable Nébuleuse':         UJ + '27959.jpg',
+  'Bundle — Évolutions Prismatiques': UJ + '29696.jpg',
+  'Bundle — Foudre Noire':            UJ + '30856.jpg',
+  'Bundle — Flamme Blanche':          UJ + '30855.jpg',
+  'Bundle — Héros Transcendants':     UJ + '32083.jpg',
+  'Bundle — 30e Anniversaire':        UJ + '33282.jpg',
+  // Display Bundle 30e Anniversaire retiré du catalogue à la demande (16/11/2026).
 }
 
 // "Kit AP" : boîte individuelle "Bundle de 6 Boosters" (à l'unité, pas la
@@ -395,6 +464,17 @@ const BUNDLE_BOX_ZOOM = {
 // par l'utilisateur. Couvre tous les sets où ce SKU existe, y compris ceux
 // sans caisse de 10 trouvée — cf. server/seed-kitap.js.
 const KITAP_BOX_MAP = {
+  // Épée et Bouclier : Kit d'Avant-Première (UltraJeux, relevé le 23/11/2026).
+  // Pas de photo trouvée pour EB01, EB03 (avant-premières annulées, Covid) et EB04.
+  'Kit AP — Clash des Rebelles':      UJ + '15114.jpg',
+  'Kit AP — Styles de combat':        UJ + '16919.jpg',
+  'Kit AP — Règne de Glace':          UJ + '17614.jpg',
+  'Kit AP — Évolution Céleste':       UJ + '18125.jpg',
+  'Kit AP — Poing de Fusion':         UJ + '18633.jpg',
+  'Kit AP — Stars Étincelantes':      UJ + '19612.jpg',
+  'Kit AP — Astres Radieux':          UJ + '20408.jpg',
+  'Kit AP — Origine Perdue':          UJ + '20959.jpg',
+  'Kit AP — Tempête Argentée':        UJ + '21936.jpg',
   'Kit AP — 151':                     UJ + '24456.jpg',
   'Kit AP — Destinées de Paldea':     UJ + '26094.jpg',
   'Kit AP — Forces Temporelles':      'https://www.pokezenith.com/1505-large_default/pokemon-bundle-de-6-boosters-ev05-forces-temporelles.jpg',
@@ -412,6 +492,7 @@ const KITAP_BOX_MAP = {
   'Kit AP — Méga-Évolution':          'https://www.pokezenith.com/636-large_default/pokemon-bundle-de-6-boosters-me01-mega-evolution.jpg',
   'Kit AP — Flammes Fantasmagoriques':UJ + '31500.jpg',
   'Kit AP — Chaos Ascendant':         UJ + '32480.jpg',
+  'Kit AP — Règne Delta':             UJ + '33590.jpg',
 }
 
 const KITAP_BOX_ZOOM = {
@@ -486,6 +567,9 @@ const TRIPACK_BOX_MAP = {
   'Tripack — Frontières Franchies':    UJ + '8046.jpg',  // Pingoléon ; + 1 booster Dragons Éxaltés
   'Tripack — Tempète Plasma':          UJ + '8191.jpg',  // Pharamp ; + 1 booster Frontières Franchies
   'Tripack — Explosion Plasma':        UJ + '8614.jpg',  // Lucario ; + 1 booster Glaciation Plasma
+  // Double Danger (dc1) : vendu en France uniquement en tripacks (photos Poképédia).
+  'Tripack — Double Danger — Team Aqua':  '/images/produits/tripack-double-danger-aqua.webp',
+  'Tripack — Double Danger — Team Magma': '/images/produits/tripack-double-danger-magma.webp',
 
   // XY (UltraJeux les nomme "Pack 3 Boosters" plutôt que "Tripack 3
   // Boosters" — même produit, nom d'origine plus ancien). xy0 (Bienvenue à
@@ -557,6 +641,7 @@ const TRIPACK_BOX_MAP = {
   'Tripack — Équilibre Parfait':       UJ + '32278.jpg', // Germignon
   'Tripack — Chaos Ascendant':         UJ + '32481.jpg', // Reptincel
   'Tripack — Nuit Noire':              UJ + '32810.jpg', // Opermine
+  'Tripack — Règne Delta':             BT + '122690-product_main/tripack-pokemon-me06-regne-delta.jpg', // Otaria
 }
 
 // "Coffret 4 Boosters" : boîte premium contenant 4 boosters d'un set précis
@@ -595,6 +680,14 @@ const COFFRET_BOX_MAP = {
   'Coffret — Foudre Noire':             UJ + '30750.jpg',
   'Coffret — Flamme Blanche':           UJ + '30750.jpg',
   'Coffret — Méga-Évolution':           UJ + '31501.jpg', // Méga-Kangourex-ex ; + 1 booster Aventures Ensemble + 1 booster Mascarade Crépusculaire
+  'Coffret — Zénith Suprême — Pikachu-V et Pikachu-VMAX': UJ + '23308.jpg', // Collection Spéciale Pikachu-VMAX
+  'Coffret — Stars Étincelantes — Fulgudog-V': '/images/produits/coffret-fulgudog-v.png',
+  'Coffret — 151 — Eaux Florissantes': '/images/produits/coffret-eaux-florissantes.webp', // Poképédia
+  // Coffre Aventure à Paldea (photo Play-in, enregistrée dans le site : Play-in bloque l'affichage ailleurs).
+  'Coffret — Évolutions à Paldea — Coffre Aventure à Paldea': '/images/produits/coffre-aventure-paldea.jpg',
+  // Collection Poster Premium (Play-in, cartes-pokemon.com, relevées le 23/11/2026).
+  'Coffret — Héros Transcendants — Méga-Lucario-ex':   '/images/produits/coffret-poster-premium-mega-lucario.jpg',
+  'Coffret — Héros Transcendants — Méga-Gardevoir-ex': 'https://cdn.shopify.com/s/files/1/0247/9525/0737/files/upc-heros-transcendants-Cartes-Pokemon_d2b25363-1be7-427c-8746-7ec46deffcb3.jpg?width=900',
   'Coffret — Héros Transcendants':      UJ + '32402.jpg', // Méga-Méganium-ex, set de référence (100% mono-set)
 
   // Ère Épée et Bouclier (swsh) : format identique mais nommé "Coffret
@@ -968,7 +1061,7 @@ const DUOPACK_BOX_MAP = {
   // Épée et Bouclier Évolution Céleste (swsh7) — octobre 2022
   'Duo Pack — Artikodin de Galar, Électhor de Galar et Sulfura de Galar': UJ + '21625.jpg',
   // Épée et Bouclier Tempête Argentée (swsh12) — janvier 2023
-  'Duo Pack — Artikodin, Électhor et Sulfura': UJ + '22260.jpg',
+  'Duo Pack — Tempête Argentée et Évolution Céleste — Artikodin, Électhor et Sulfura': UJ + '22260.jpg',
   // Écarlate et Violet (sv01) — octobre 2023
   'Duo Pack — Carmadura, Vrombotor et Tomberro': UJ + '24879.jpg',
   // Écarlate et Violet Évolutions à Paldea (sv02) — rentrée 2023 / avril 2024
@@ -1058,12 +1151,12 @@ const UPC_BOX_MAP = {
   'UPC — Méga-Dracaufeu X-ex':                         'https://www.ultrajeux.com/images/produits/maxi/31456.jpg',
   'UPC — Sulfura-ex de la Team Rocket':                '/images/upc-sulfura-ex-team-rocket.jpg', // vignette YouTube recadrée localement, vue de face (demande utilisateur, remplace la photo UltraJeux en perspective)
   'UPC — Évolutions Prismatiques — Évoli-ex':          'https://www.ultrajeux.com/images/produits/maxi/30237.jpg', // gamme "Collection Super-Premium"
-  // Sortie FR 06/11/2026 (à venir) : contient le booster "Classic Collection"
-  // garanti (réimpressions historiques type Dracaufeu Set de Base). Seule
-  // image trouvée à ce jour : rendu promo pré-sortie en anglais (aucune photo
-  // FR confirmée existante avant la sortie) — à remplacer dès que possible.
-  'UPC — 30e Anniversaire — Mentali-ex': 'https://lorenzone.fr/cdn/shop/files/UPC-Ultra-Premium-Mentali-ex-Journee-30ans-Pokemon-FR-LorenZone.png?v=1783169480',
-  'UPC — 30e Anniversaire — Noctali-ex': 'https://lorenzone.fr/cdn/shop/files/UPC-Ultra-Premium-Noctali-ex-Soiree-30ans-Pokemon-FR-LorenZone.png?v=1783200988',
+  // Sortie FR 06/11/2026 : contient le booster "Collection Classique" garanti.
+  // Photos Play-in (boîte FR vue de près), drapeau du coin retiré et recadrées
+  // sur la boîte localement (demande utilisateur, remplace les rendus LorenZone
+  // où la boîte paraissait petite).
+  'UPC — 30e Anniversaire — Mentali-ex': '/images/upc-30-ans-mentali-ex.jpg',
+  'UPC — 30e Anniversaire — Noctali-ex': '/images/upc-30-ans-noctali-ex.jpg',
 }
 // Zoom = 1 / ratio de remplissage vertical mesuré (Python/Pillow, bbox du
 // contenu non-blanc sur les images UltraJeux 1000x1000, marges haut/bas
@@ -1079,8 +1172,6 @@ const UPC_BOX_ZOOM = {
   'UPC — Terapagos-ex':                                1.05, // fillH 83.0%
   'UPC — Méga-Dracaufeu X-ex':                         1.15, // fillH 70.2%
   'UPC — Évolutions Prismatiques — Évoli-ex':          1.10, // marge blanche modérée
-  'UPC — 30e Anniversaire — Mentali-ex': 1.15, // rendu promo, marge blanche
-  'UPC — 30e Anniversaire — Noctali-ex': 1.15, // idem
 }
 
 // Photos publiées à l'envers par la boutique : redressées à l'affichage.
@@ -1112,6 +1203,7 @@ export const ETB_BOX_ZOOM = {
   // largeur et hauteur ne peuvent pas être égalées simultanément par un
   // simple facteur d'échelle (les cadrages sources ont des proportions
   // différentes). cf. scratchpad/zoom_block2.txt pour le détail du calcul.
+  'Display — Règne Delta':                    0.89, // 100.0% larg. / 100.0% haut. du cadre (285x399)
   'Display — Nuit Noire':                     1.23, // 70.9% larg. / 69.9% haut. du cadre (285x399)
   'Display — Chaos Ascendant':                1.60, // 66.7% larg. / 63.9% haut. du cadre (285x399)
   'Display — Équilibre Parfait':              0.89, // 98.3% larg. / 97.0% haut. du cadre (285x399)
@@ -1214,7 +1306,6 @@ export const ETB_BOX_ZOOM = {
   'Display — Platine':                        1.61, // 65.6% larg. / 58.4% haut. du cadre (1080x1080)
 
   // ETB (hors displays)
-  'ETB — Chaos Ascendant':      1.25, // aligné sur Nuit Noire
   'ETB — 151':                  0.92, // occupe 98,5 % du cadre
   'ETB — Flammes Obsidiennes':  0.95, // occupe 95,2 %
   'ETB — Évolutions à Paldea':  0.95, // occupe 95,5 %
@@ -1245,6 +1336,7 @@ export const ETB_BOX_WHITE_BG = new Set([
   'Display — Déchaînement', // photo joshscards.com sur fond blanc
   // Displays : chez blazingtail, 15 photos sur 22 sont des JPEG à fond blanc,
   // les 7 autres des PNG transparents qui se fondent déjà d'eux-mêmes.
+  'Display — Règne Delta',
   'Display — Nuit Noire',
   'Display — Flammes Fantasmagoriques',
   'Display — Méga-Évolution',
@@ -1374,6 +1466,7 @@ export const ETB_BOX_WHITE_BG = new Set([
   'Tripack — Équilibre Parfait',
   'Tripack — Chaos Ascendant',
   'Tripack — Nuit Noire',
+  'Tripack — Règne Delta',
   // XY : seuls Ciel Rugissant/Origines Antiques/Impulsion Turbo/Rupture
   // Turbo/Impact des Destins ont une vraie photo studio à fond blanc.
   // XY/Étincelles/Vigueur Spectrale/Primo-Choc ont un visuel plein cadre
@@ -1515,14 +1608,14 @@ const SERIE_BY_PREFIX = {
   me:    { name: 'Méga-Évolution',           bg: 'bg-purple-50' },
   cel:   { name: 'Célébrations',             bg: 'bg-amber-50' },
   xy:    { name: 'XY',                       bg: 'bg-green-50' },
-  bw:    { name: 'Noir et Blanc',            bg: 'bg-gray-100' },
+  bw:    { name: 'Noir et Blanc',            bg: 'bg-surface-2' },
   dp:    { name: 'Diamant et Perle',         bg: 'bg-blue-100' },
   hgss:  { name: 'HeartGold & SoulSilver',   bg: 'bg-yellow-100' },
   pl:    { name: 'Platine',                  bg: 'bg-zinc-100' },
   ex:    { name: 'EX',                       bg: 'bg-orange-50' },
   neo:   { name: 'Néo',                      bg: 'bg-teal-50' },
   ecard: { name: 'E-Card',                   bg: 'bg-emerald-50' },
-  base:  { name: 'Wizards',                  bg: 'bg-gray-50' },
+  base:  { name: 'Wizards',                  bg: 'bg-surface-2' },
 }
 
 // Logo représentatif de chaque bloc, pris sur son tout premier set (celui de
@@ -1548,18 +1641,317 @@ const PROMO_BLOCKS = [
 
 function getSerieInfo(setId) {
   if (!setId) return null
+  // 30ᵉ Anniversaire (« 30th ») : rangé par TCGdex dans le bloc Méga-Évolution.
+  if (/^30th/.test(setId)) return SERIE_BY_PREFIX.me || null
+  // Générations (« g1 ») et Double Danger (« dc1 ») : extensions spéciales du bloc XY.
+  if (/^(g1|dc1)$/.test(setId)) return SERIE_BY_PREFIX.xy || null
   const prefix = setId.match(/^([a-z]+)/)?.[1]
   return SERIE_BY_PREFIX[prefix] || null
 }
 
-function ProductCard({ item, onSetClick, onPreview, token, onLogin, owned }) {
+// Bloc d'un produit (Méga-Évolution, Écarlate et Violet…), comme affiché sur sa carte.
+function blocDe(item) {
+  const setId = item.tcg_set_id || setIdFromLogo(ETB_LOGO_MAP[item.nom]?.logo)
+  return getSerieInfo(setId)?.name || null
+}
+// Recherche : chaque mot tapé doit commencer un mot du texte, accents ignorés
+// (« xy » trouve le bloc XY, plus « EX Deoxys » dont le mot contient « xy »).
+function correspond(texte, q) {
+  const mots = sansAccent(texte).split(' ')
+  return q.split(' ').filter(Boolean).every((m) => mots.some((w) => w.startsWith(m)))
+}
+
+// Extension d'un produit : la partie du nom après la catégorie
+// (« Display — Chaos Ascendant » → « Chaos Ascendant »).
+function extensionDe(item) {
+  return item.nom.split(' — ')[1] || null
+}
+
+// Logos des suggestions de recherche. Bloc : logo de sa première extension
+// quand elle porte le nom du bloc. Les blocs anciens ont des logos repris de
+// Pokécardex dans public/images/logos/blocs/ (demande utilisateur) :
+// Diamant & Perle (logo français, TCGdex n'a que l'anglais), « EX » découpé du
+// logo EX Rubis & Saphir, « neo » de Neo Genesis, Wizards of the Coast du logo
+// des promos Wizards, et pour E-Card celui d'Expedition, sa première extension.
+const LOGOS_BLOCS = {
+  ...Object.fromEntries(PROMO_BLOCKS.map((b) => [b.name, b.name === 'Célébrations' ? LOGOS_LOCAUX.cel25 : b.logo])),
+  'Diamant et Perle': '/images/logos/blocs/dp.png',
+  EX: '/images/logos/blocs/ex.png',
+  'Néo': '/images/logos/blocs/neo.png',
+  'E-Card': '/images/logos/blocs/ecard.png',
+  Wizards: '/images/logos/blocs/wizards.png',
+}
+function logosExtension(item) {
+  const setId = item.tcg_set_id || setIdFromLogo(ETB_LOGO_MAP[item.nom]?.logo)
+  return [LOGOS_LOCAUX[setId], ETB_LOGO_MAP[item.nom]?.logo, logoUrlFromSetId(setId, 'fr'), logoUrlFromSetId(setId, 'en')].filter(Boolean)
+}
+
+// Logo d'une suggestion (rogné comme sous les produits), ou son nom en texte
+// si aucun logo ne charge.
+function LogoSuggestion({ nom, sources, grand = false }) {
+  const [essai, setEssai] = useState(0)
+  const logo = sources[essai]
+  const [rogne, setRogne] = useState(null)
+  useEffect(() => {
+    let vivant = true
+    setRogne(null)
+    if (logo) rognerLogo(logo).then((s) => vivant && setRogne(s)).catch(() => {})
+    return () => { vivant = false }
+  }, [logo])
+  if (!logo) return <span className="truncate">{nom}</span>
+  return <img src={rogne || logo} alt={nom} title={nom} loading="lazy" onError={() => setEssai((e) => e + 1)}
+    className={`${grand ? 'h-11' : 'h-9'} w-auto max-w-[75%] object-contain object-left`} />
+}
+
+// Prix d'un produit scellé : ventes eBay conclues (relevé), boutique (neuf),
+// cours PokeStars, médiane eBay si l'API est configurée.
+// Prix retenu à l'ajout dans la collection : le prix de marché affiché en grand,
+// sinon le prix boutique du neuf.
+// Coffrets : les ventes eBay conclues passent avant toute autre source (demande
+// utilisateur), comme côté serveur (ebayDabord, catalogue-prix.js).
+const ebayDabord = (item) => String(item?.nom || '').split(' — ')[0] === 'Coffret'
+
+function prixAffiche(prix, item) {
+  if (ebayDabord(item) && prix?.releve?.nb >= 3 && prix.releve.mediane) return prix.releve.mediane
+  if (prix?.manuelFr?.prix) return prix.manuelFr.prix
+  return (prix?.releve?.nb >= 3 && prix.releve.mediane) || prix?.cardmarketFr?.prix || guideFiable(prix) || prix?.releve?.mediane || prix?.bourse?.dernier || prix?.ebay?.price
+    || (estRecent(item) ? prixLancement(item) : null) || null
+}
+
+// Le guide Cardmarket est un prix toutes langues confondues, surtout celui des
+// boîtes anglaises. Pour les ETB françaises devenues rares (Voltage Éclatant,
+// Ténèbres Embrasées…), il est 7 à 16 fois sous le prix français. On ne le
+// retient comme prix principal que s'il n'est pas plus de 2 fois sous les
+// ventes eBay françaises. Dans l'autre sens, on le garde : les ETB anglaises
+// seulement (Légendes Brillantes, 2017) ont un guide juste et des ventes eBay
+// trop basses.
+function guideFiable(prix) {
+  const g = prix?.guide?.prix, fr = prix?.releve?.mediane
+  if (!g) return null
+  if (fr && fr / g > 2) return null
+  return g
+}
+
+// Nom du produit sous la photo : le logo de l'extension (qui porte déjà son
+// nom) plutôt que le texte (demande utilisateur). Logo FR, puis EN, puis texte
+// si aucun ne charge. Un nom à plusieurs parties (« Ultra-Prisme — Necrozma
+// Crinière du Couchant », « Tripack — … ») garde son texte sous le logo : le
+// logo seul ne dirait pas de quelle version il s'agit.
+// Les logos TCGdex des anciennes extensions (XY…) ont de larges marges
+// transparentes : rognées au pixel près pour que tous les logos aient la même
+// taille perçue. Seule la transparence compte (le blanc du lettrage est gardé).
+const logosRognes = new Map()
+function rognerLogo(url) {
+  if (logosRognes.has(url)) return logosRognes.get(url)
+  const p = new Promise((ok, ko) => {
+    const img = new Image()
+    img.crossOrigin = 'anonymous'
+    img.onload = () => {
+      try {
+        const w = img.naturalWidth, h = img.naturalHeight
+        const c = document.createElement('canvas'); c.width = w; c.height = h
+        const ctx = c.getContext('2d', { willReadFrequently: true })
+        ctx.drawImage(img, 0, 0)
+        const d = ctx.getImageData(0, 0, w, h).data
+        let t = h, b = -1, l = w, r = -1
+        for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+          if (d[(y * w + x) * 4 + 3] > 16) { if (y < t) t = y; if (y > b) b = y; if (x < l) l = x; if (x > r) r = x }
+        }
+        if (b < 0) return ko(new Error('logo vide'))
+        const out = document.createElement('canvas'); out.width = r - l + 1; out.height = b - t + 1
+        out.getContext('2d').drawImage(img, l, t, out.width, out.height, 0, 0, out.width, out.height)
+        ok(out.toDataURL('image/png'))
+      } catch (err) { ko(err) }
+    }
+    img.onerror = ko
+    img.src = viaProxy(url)
+  })
+  logosRognes.set(url, p)
+  p.catch(() => logosRognes.delete(url))
+  return p
+}
+
+function NomProduit({ nom, logoFr, logoEn }) {
+  const sources = [logoFr, logoEn].filter(Boolean)
+  const [essai, setEssai] = useState(0)
+  const logo = sources[essai]
+  const [rogne, setRogne] = useState(null)
+  useEffect(() => {
+    let vivant = true
+    setRogne(null)
+    if (logo) rognerLogo(logo).then((s) => vivant && setRogne(s)).catch(() => {})
+    return () => { vivant = false }
+  }, [logo])
+  const texte = <p className="font-display font-bold leading-snug">{nom}</p>
+  if (!logo) return texte
+  return (
+    <>
+      <img src={rogne || logo} alt={nom} title={nom} loading="lazy" onError={() => setEssai((e) => e + 1)}
+        className="h-20 w-auto max-w-full object-contain object-left self-start my-1" />
+      {nom.includes(' — ') && <p className="text-sm font-semibold text-ink-soft leading-snug">{nom}</p>}
+    </>
+  )
+}
+
+// Admin : saisie du prix français d'un produit (offres françaises Cardmarket).
+// Prix vide = retour aux prix automatiques.
+function SaisiePrixFr({ nom, actuel, onSaved, token }) {
+  const [ouvert, setOuvert] = useState(false)
+  const [valeur, setValeur] = useState('')
+  const [lien, setLien] = useState('')
+  const [enCours, setEnCours] = useState(false)
+  const [erreur, setErreur] = useState(null)
+  const stop = (e) => e.stopPropagation()
+  if (!ouvert) {
+    return (
+      <button type="button" onClick={(e) => { stop(e); setValeur(actuel ? String(actuel.prix).replace('.', ',') : ''); setLien(actuel?.lien || ''); setOuvert(true) }}
+        className="self-start text-xs font-semibold text-ink-soft underline underline-offset-2 hover:text-ink cursor-pointer">
+        {actuel ? 'Modifier le prix FR' : 'Saisir le prix FR (admin)'}
+      </button>
+    )
+  }
+  async function enregistrer(e) {
+    e.preventDefault(); stop(e)
+    setEnCours(true); setErreur(null)
+    try {
+      const r = await api('/api/admin/prix-fr', { token, method: 'POST', body: { nom, prix: valeur, lien } })
+      onSaved(r.manuelFr); setOuvert(false)
+    } catch (err) { setErreur(err.message) } finally { setEnCours(false) }
+  }
+  return (
+    <form onSubmit={enregistrer} onClick={stop} className="rounded-xl bg-surface-2 px-3 py-2 my-1 text-xs flex flex-col gap-1.5">
+      <label className="font-semibold">Prix Cardmarket FR (€) — vide pour revenir aux prix automatiques</label>
+      <input value={valeur} onChange={(e) => setValeur(e.target.value)} inputMode="decimal" placeholder="ex. 499,90"
+        className="rounded-lg border border-line bg-screen px-2 py-1 text-sm" autoFocus />
+      <input value={lien} onChange={(e) => setLien(e.target.value)} placeholder="Lien Cardmarket (facultatif)"
+        className="rounded-lg border border-line bg-screen px-2 py-1 text-sm" />
+      {erreur && <p className="text-down">{erreur}</p>}
+      <div className="flex gap-2">
+        <button type="submit" disabled={enCours} className="btn btn-sm">{enCours ? '…' : 'Enregistrer'}</button>
+        <button type="button" onClick={() => setOuvert(false)} className="text-ink-soft underline cursor-pointer">Annuler</button>
+      </div>
+    </form>
+  )
+}
+
+function PrixProduit({ prix, nom, image, item }) {
+  const [installer, setInstaller] = useState(false)
+  if (prix === undefined) return <div className="skeleton h-14 my-1" />
+  const stop = (e) => e.stopPropagation()
+  const r = prix?.releve
+  const cmFr = prix?.cardmarketFr
+  const lancement = prixLancement(item)
+  const guide = prix?.guide
+  // Ordre d'affichage du gros prix, Cardmarket d'abord (demande utilisateur) :
+  // Cardmarket FR, guide des prix Cardmarket (comme pour les cartes), ventes
+  // eBay conclues, Bourse PokeStars, puis, pour un produit de l'époque en cours (encore en
+  // magasin) sans aucun autre prix, son prix officiel de lancement.
+  // Prix français saisi par un admin d'abord ; guide écarté s'il contredit les
+  // ventes françaises (voir guideFiable).
+  const manuel = prix?.manuelFr
+  const source = ebayDabord(item) && r?.nb >= 3 ? 'releve' : manuel ? 'manuel' : r?.nb >= 3 ? 'releve' : cmFr ? 'cardmarket' : guideFiable(prix) ? 'guide' : r ? 'releve' : prix?.bourse ? 'bourse'
+    : lancement && estRecent(item) ? 'lancement' : null
+  const principal = { manuel: manuel?.prix, releve: r?.mediane, cardmarket: cmFr?.prix, guide: guide?.prix, lancement, bourse: prix?.bourse?.dernier }[source]
+  const libelle = {
+    manuel: `Cardmarket, offres en français (relevé le ${manuel ? new Date(manuel.le).toLocaleDateString('fr-FR') : ''})`,
+    cardmarket: `Cardmarket, offres en français (${cmFr?.offres ?? cmFr?.nb})`,
+    guide: 'Cardmarket, guide des prix (toutes langues)',
+    releve: r?.nb >= 3 ? 'Médiane des 3 dernières ventes eBay' : `${r?.nb} vente${r?.nb > 1 ? 's' : ''} eBay seulement`,
+    lancement: 'Prix boutique (aucune vente relevée)',
+    bourse: 'Cours PokeStars',
+  }[source]
+  const lienVentes = prix?.liens?.ebayVendus
+  return (
+    <div className="rounded-xl bg-surface-2 px-3 py-2.5 my-1 text-sm" onClick={stop}>
+      {principal ? (
+        <div className="flex items-end justify-between gap-2">
+          <div className="min-w-0">
+            <p className="text-xs text-ink-soft">{libelle}</p>
+            <p className="font-display font-extrabold text-xl tabular leading-tight pop">{euro(principal)}</p>
+          </div>
+          {source === 'releve' && r.variation !== null && (
+            <span className={`text-xs font-bold tabular ${r.variation > 0 ? 'text-up' : r.variation < 0 ? 'text-down' : 'text-ink-soft'}`}>
+              {r.variation > 0 ? '▲' : r.variation < 0 ? '▼' : '■'} {(r.variation * 100).toFixed(1).replace('.', ',')} %
+            </span>
+          )}
+        </div>
+      ) : (
+        <p className="text-xs text-ink-soft">
+          Pas encore de cote Cardmarket pour ce produit. Tu peux comparer avec les ventes eBay ci-dessous.
+        </p>
+      )}
+      {guide && (
+        <p className="text-xs text-ink-soft mt-1 tabular">
+          {source !== 'guide' && <>Cardmarket, toutes langues : <strong className="text-ink">{euro(guide.prix)}</strong> · </>}
+          {guide.lien && <a href={guide.lien} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer"
+            onClick={() => memoriserCardmarket({ type: 'produit', id: nom, name: nom, image })} className="font-semibold underline underline-offset-2 hover:text-ink">voir sur Cardmarket</a>}
+        </p>
+      )}
+      {r?.mediane > 0 && source !== 'releve' && (
+        <p className="text-xs text-ink-soft mt-1 tabular">
+          {r.nb >= 3 ? 'Ventes eBay (médiane des 3 dernières)' : `eBay (${r.nb} vente${r.nb > 1 ? 's' : ''})`} : <strong className="text-ink">{euro(r.mediane)}</strong>
+        </p>
+      )}
+      {lancement && source !== 'lancement' && (
+        <p className="text-xs text-ink-soft mt-1 tabular">Prix boutique : <strong className="text-ink">{euro(lancement)}</strong></p>
+      )}
+      {source !== 'bourse' && prix?.bourse && (
+        <p className="text-xs text-ink-soft mt-1 tabular">Cours PokeStars : <strong className="text-ink">{euro(prix.bourse.dernier)}</strong></p>
+      )}
+      {lienVentes && (
+        <p className="text-xs mt-1.5 flex flex-wrap gap-x-3 gap-y-1">
+          <a href={lienVentes} target="_blank" rel="noopener noreferrer" className="font-semibold underline underline-offset-2 text-ink-soft hover:text-ink"
+            onClick={() => memoriserRecherche(lienVentes, { type: 'produit', name: nom, image })}>
+            {r ? 'eBay : mettre à jour les ventes' : 'eBay, ventes conclues'}
+          </a>
+          <a href={prix.liens.ebay} target="_blank" rel="noopener noreferrer" className="font-semibold underline underline-offset-2 text-ink-soft hover:text-ink">eBay neuf</a>
+          {!r && <button onClick={() => setInstaller(true)} className="font-semibold underline underline-offset-2 text-ink-soft hover:text-ink cursor-pointer">Installer le favori</button>}
+        </p>
+      )}
+      <Modal open={installer} onClose={() => setInstaller(false)} title="Bouton de relevé eBay">
+        <InstallationBouton />
+      </Modal>
+    </div>
+  )
+}
+
+// Relevé groupé : une recherche eBay des ventes conclues de toute la catégorie,
+// puis le favori répartit les ventes entre les produits du catalogue.
+function ReleveGroupe({ categorie, noms }) {
+  const [url, setUrl] = useState(null)
+  const [installer, setInstaller] = useState(false)
+  useEffect(() => { api(`/api/catalogue/lien-releve?categorie=${encodeURIComponent(categorie)}`).then((d) => setUrl(d.url)).catch(() => setUrl(null)) }, [categorie])
+  if (!url) return null
+  return (
+    <div className="flex gap-2 shrink-0">
+      <button onClick={() => setInstaller(true)} className="btn">Installer le favori</button>
+      <a href={url} target="_blank" rel="noopener noreferrer" className="btn"
+        title={`Ouvre les ventes eBay conclues de tous les ${categorie}, puis clique sur ton favori « Relever sur PokeStars »`}
+        onClick={() => memoriserRecherche(url, { type: 'categorie', name: categorie, noms })}>
+        Relever les prix eBay
+      </a>
+      <Modal open={installer} onClose={() => setInstaller(false)} title="Bouton de relevé eBay">
+        <p className="text-ink-soft mb-4">
+          « Relever les prix eBay » ouvre les ventes conclues de toute la catégorie. Clique alors sur ce favori :
+          chaque vente est rattachée au bon produit et la médiane devient son prix.
+        </p>
+        <InstallationBouton />
+      </Modal>
+    </div>
+  )
+}
+
+function ProductCard({ index = 0, item, onSetClick, onPreview, token, onLogin, owned, prix, admin, onPrixFr }) {
   // phase 0 = logo FR (DB ou construit), phase 1 = logo EN construit, phase 2 = emoji
   const [logoPhase, setLogoPhase] = useState(0)
+  // Visuel de demi-display (voir DEMI_DISPLAY_VISUELS) ; en cas d'échec, logo de l'extension.
+  const [visuelKO, setVisuelKO] = useState(false)
+  const visuel = visuelKO ? null : DEMI_DISPLAY_VISUELS[item.nom]
 
   const mapped = ETB_LOGO_MAP[item.nom]
   // Les deux catégories ont leur propre table de photos ; à défaut, la carte
   // retombe sur le logo de la série via les phases suivantes.
-  const boxPhoto = ETB_BOX_MAP[item.nom] || DISPLAY_BOX_MAP[item.nom] || BUNDLE_BOX_MAP[item.nom] || MINITIN_BOX_MAP[item.nom] || KITAP_BOX_MAP[item.nom] || TRIPACK_BOX_MAP[item.nom] || COFFRET_BOX_MAP[item.nom] || POKEBOX_BOX_MAP[item.nom] || DUOPACK_BOX_MAP[item.nom] || UPC_BOX_MAP[item.nom]
+  const boxPhoto = PHOTOS_AJOUTS[item.nom] || ETB_BOX_MAP[item.nom] || DISPLAY_BOX_MAP[item.nom] || DEMI_DISPLAY_BOX_MAP[item.nom] || BUNDLE_BOX_MAP[item.nom] || BUNDLE_SEUL_MAP[item.nom] || MINITIN_BOX_MAP[item.nom] || MINITIN_SEULE_MAP[item.nom] || KITAP_BOX_MAP[item.nom] || TRIPACK_BOX_MAP[item.nom] || COFFRET_BOX_MAP[item.nom] || POKEBOX_BOX_MAP[item.nom] || DUOPACK_BOX_MAP[item.nom] || UPC_BOX_MAP[item.nom] || BOOSTER_MAP[item.nom]
   const boxZoom = ETB_BOX_ZOOM[item.nom] || BUNDLE_BOX_ZOOM[item.nom] || MINITIN_BOX_ZOOM[item.nom] || KITAP_BOX_ZOOM[item.nom] || COFFRET_BOX_ZOOM[item.nom] || POKEBOX_BOX_ZOOM[item.nom] || DUOPACK_BOX_ZOOM[item.nom] || UPC_BOX_ZOOM[item.nom]
   const boxWhiteBg = ETB_BOX_WHITE_BG.has(item.nom)
   const boxMirrored = DISPLAY_BOX_MIRRORED.has(item.nom)
@@ -1572,8 +1964,21 @@ function ProductCard({ item, onSetClick, onPreview, token, onLogin, owned }) {
     boxMirrored ? 'scaleX(-1)' : null,
     boxUpsideDown ? 'rotate(180deg)' : null,
   ].filter(Boolean).join(' ') || null
+  // Dans la vitrine 3D, la scène dimensionne déjà l'objet : on ne garde que le redressement.
+  const boxRedresse = [boxMirrored ? 'scaleX(-1)' : null, boxUpsideDown ? 'rotate(180deg)' : null].filter(Boolean).join(' ') || null
   const setId = item.tcg_set_id || (mapped ? setIdFromLogo(mapped.logo) : null)
   const serie = getSerieInfo(setId)
+  // Demi-display sans photo en volume : boîte 3D dessinée, avec sa photo de
+  // face (DEMI_DISPLAY_FACES) ou, à défaut, le logo de l'extension.
+  const [faceKO, setFaceKO] = useState(false)
+  const face3d = faceKO ? null : DEMI_DISPLAY_FACES[item.nom] || null
+  const boite3d = item.categorie === 'Demi-Display' && !visuel && !boxPhoto
+  // Displays, demi-displays et displays de bundles : photos aux marges blanches très variables (la
+  // boîte n'occupe parfois que 60 % de l'image). Recadrées sur la boîte, elles
+  // remplissent toutes le cadre ; photo d'origine le temps du recadrage.
+  // Pokébox aussi : certaines photos boutique laissent la boîte au milieu d'un grand fond blanc.
+  const grandFormat = ['Display', 'Demi-Display', 'Display Bundle', 'Bundle', 'Pokébox', 'Mini Tin seule'].includes(item.categorie)
+  const photoRecadree = usePhotoRecadree(grandFormat && boxPhoto && logoPhase === 0 ? boxPhoto : null)
 
   // phase 0 = photo boîte officielle, phase 1 = logo FR (DB ou construit), phase 2 = logo EN, phase 3 = emoji
   const logoSrc = logoPhase === 0
@@ -1590,24 +1995,48 @@ function ProductCard({ item, onSetClick, onPreview, token, onLogin, owned }) {
   }
 
   function handleClick() {
-    if (onPreview && boxPhoto) {
+    if (onPreview && (visuel || face3d)) {
+      onPreview({ nom: item.nom, image: visuel || face3d })
+    } else if (onPreview && boxPhoto) {
       onPreview({ nom: item.nom, image: logoSrc })
     } else if (setId && onSetClick) {
-      onSetClick(setId, item.nom.replace(/^(ETB — |Display — )/, ''), logoSrc)
+      // La photo du produit (boîte d'ETB, display…) accompagne le logo de l'extension.
+      const logo = item.image_url || mapped?.logo || logoUrlFromSetId(setId, 'fr')
+      const photo = boxPhoto && logoPhase === 0 ? boxPhoto : null
+      onSetClick(setId, item.nom.replace(/^(ETB — |Demi-Display — |Display Bundle — |Display — |Bundle — )/, ''), logo, { image: photo, nom: item.nom, categorie: item.categorie })
     }
   }
-  const clickable = (onPreview && boxPhoto) || setId
+  const clickable = (onPreview && (boxPhoto || visuel || face3d)) || setId
 
   return (
-    <div
-      className={`bg-white border-2 border-gray-200 rounded-xl overflow-hidden transition-colors flex flex-col ${clickable ? 'cursor-pointer hover:border-poke-dark hover:shadow-md' : ''}`}
+    <Holo max={6} style={{ '--i': index % 24 }}
+      className={`rise bg-surface border border-line rounded-[18px] overflow-hidden flex flex-col ${clickable ? 'cursor-pointer hover:border-ink' : ''}`}
       onClick={clickable ? handleClick : undefined}
     >
       {/* Hauteur du cadre : les displays sont calées en h-full sur cette valeur
           puis zoomées (ETB_BOX_ZOOM) pour une taille perçue homogène entre
           elles ; l'augmenter les agrandit toutes proportionnellement, sans
           changer leur taille relative les unes par rapport aux autres. */}
-      <div className={`h-[20rem] flex items-center justify-center overflow-hidden ${serie ? serie.bg : 'bg-gray-50'}`}>
+      {visuel ? (
+        // Visuel de demi-display : plein cadre, zoomé pour couper les bandes noires.
+        <div className="h-[22rem] overflow-hidden relative bg-nuit">
+          <img src={visuel} alt={item.nom} loading="lazy" onError={() => setVisuelKO(true)}
+            className="absolute inset-0 w-full h-full object-cover object-[50%_60%] scale-[1.18]" />
+        </div>
+      ) : boite3d ? (
+        <div className="scene h-[22rem] flex items-center justify-center overflow-hidden">
+          <BoiteDemiDisplay3D face={face3d} setId={setId} alt={item.nom} onFaceError={() => setFaceKO(true)}
+            logo={item.image_url || mapped?.logo || logoUrlFromSetId(setId, 'fr')} />
+        </div>
+      ) : boxPhoto && logoPhase === 0 ? (
+        <Vitrine src={photoRecadree || logoSrc} alt={item.nom} className="h-[22rem]" padding={grandFormat ? 'p-4' : 'p-5'} onError={handleImgError}
+          remplir={item.categorie === 'Pokébox' && !!photoRecadree}
+          imgStyle={
+            // Pokébox pas (encore) recadrée : zoom manuel de POKEBOX_BOX_ZOOM pour couper les marges blanches.
+            item.categorie === 'Pokébox' && !photoRecadree && boxTransform ? { transform: boxTransform }
+            : boxRedresse ? { transform: boxRedresse } : undefined} />
+      ) : (
+      <div className="scene h-[22rem] flex items-center justify-center overflow-hidden p-6">
         {logoSrc ? (
           <img
             src={logoSrc}
@@ -1622,35 +2051,114 @@ function ProductCard({ item, onSetClick, onPreview, token, onLogin, owned }) {
             onError={handleImgError}
           />
         ) : (
-          <div className="flex items-center justify-center text-gray-300">
-            <span className="text-5xl">{item.categorie === 'ETB' ? '🎁' : '📦'}</span>
-          </div>
+          <ArticleImage src={null} categorie={item.categorie} className="w-full h-full" />
         )}
       </div>
+      )}
 
-      <div className="p-3 flex flex-col gap-0.5 flex-1">
-        <div className="flex items-center justify-between gap-1">
-          {serie && <span className="text-[10px] font-bold text-gray-400 uppercase tracking-wide">{serie.name}</span>}
-          {item.annee && <span className="text-[10px] text-gray-400 font-semibold ml-auto">{item.annee}</span>}
+      <div className="p-4 flex flex-col gap-1 flex-1">
+        <div className="flex items-center justify-between gap-2 text-xs text-ink-soft">
+          {serie && <span className="font-semibold truncate">{serie.name}</span>}
+          {item.annee && <span className="tabular ml-auto">{item.annee}</span>}
         </div>
-        <p className="font-bold text-sm leading-snug">
-          {item.nom.replace(/^(ETB — |Display — )/, '')}
-        </p>
+        <NomProduit nom={item.nom.replace(/^(ETB — |Demi-Display — |Display Bundle — |Display — |Bundle — )/, '')}
+          logoFr={LOGOS_LOCAUX[setId] || mapped?.logo || logoUrlFromSetId(setId, 'fr')} logoEn={logoUrlFromSetId(setId, 'en')} />
+        <PrixProduit prix={prix} nom={item.nom} image={logoSrc} item={item} />
+        {admin && prix !== undefined && <SaisiePrixFr nom={item.nom} actuel={prix?.manuelFr} onSaved={onPrixFr} token={token} />}
 
         {/* `logoSrc` est l'image réellement affichée : ce que l'utilisateur
             voit est donc ce qui sera enregistré dans sa collection. */}
-        <div className="mt-2">
+        <div className="mt-auto pt-2">
+          {/* Booster en plusieurs illustrations : on choisit la ou lesquelles. */}
+          {BOOSTER_ILLUSTRATIONS[item.nom]?.length > 1 ? (
+            <ChoixIllustrationsBooster nom={item.nom} illustrations={BOOSTER_ILLUSTRATIONS[item.nom]}
+              prix={prixAffiche(prix, item)} token={token} onLogin={onLogin} owned={owned} />
+          ) : (
           <AddToCollectionButton
             token={token}
             onLogin={onLogin}
             owned={owned}
-            payload={{ nom: item.nom, type: 'scelle', image: logoSrc }}
+            payload={{ nom: item.nom, type: 'scelle', image: BOOSTER_ILLUSTRATIONS[item.nom]?.[0]?.image || visuel || face3d || logoSrc, prix: prixAffiche(prix, item) }}
+            ouverture={{ nom: item.nom, categorie: item.categorie, setId, image: boxPhoto || null }}
           />
+          )}
         </div>
       </div>
-    </div>
+    </Holo>
   )
 }
+
+// ETB absents du référentiel. Le premier ETB sorti en français est celui
+// d'Ultra-Prisme (2018) : les ETB XY et Soleil et Lune 1 à 4 n'existent qu'en anglais.
+const PHOTOS_AJOUTS = {
+  'ETB — Règne Delta': 'https://cdn.shopify.com/s/files/1/0798/3313/7485/files/etbME06_b421e23a-e0b7-4b64-a2b1-de1c2b0d0b46.png?v=1787295757&width=900',
+  'ETB — 30e Anniversaire': 'https://cdn.shopify.com/s/files/1/0798/3313/7485/files/ETB-30eAnniversaire.png?v=1783067317&width=900',
+  'ETB — La Voie du Maître': 'https://cdn.shopify.com/s/files/1/0798/3313/7485/files/ProductUltimate20482048-8.png?v=1755041139&width=900',
+  'ETB — Ultra-Prisme': 'https://cdn.shopify.com/s/files/1/0798/3313/7485/files/CoffretDresseurd_EliteSoleiletLune_ETBUltraPrisme-SL05-2.png?v=1756732356&width=900',
+  // Deuxième ETB Ultra-Prisme : version orange/rouge, Necrozma Crinière du Couchant.
+  'ETB — Ultra-Prisme — Necrozma Crinière du Couchant': 'https://cdn.shopify.com/s/files/1/0798/3313/7485/files/CoffretDresseurd_EliteSoleiletLune_ETBUltraPrisme-SL05.png?v=1756731566&width=900',
+}
+
+// Photos des demi-displays (18 boosters), relevées le 08/11/2026 sur les fiches
+// de revendeurs FR (Hikaru, Snooop, Cards Hunter, Lilie Collections,
+// Missplaybros, cartes-pokemon.com) : boîtes photographiées de biais, affichées
+// en vitrine 3D comme les autres. Les boîtes photographiées de face sont dans
+// DEMI_DISPLAY_FACES, celles sans photo du tout reçoivent une boîte dessinée.
+const DEMI_DISPLAY_BOX_MAP = {
+  // ── Soleil et Lune ──────────────────────────────────────────────────────
+  'Demi-Display — Tempête Céleste':          'https://www.cardshunter.fr/wp-content/uploads/2026/03/PXL_20260303_115900307-scaled.jpg',
+  // Gradeten : la photo de la fiche Hikaru montre un Display complet de 36, pas le demi.
+  'Demi-Display — Duo de Choc':               'https://cdn.shopify.com/s/files/1/0994/1522/8759/files/Photoroom_20260223_131449_5b20c00b-d0e0-4235-ac3e-c24a6ca152da.jpg?width=900',
+  'Demi-Display — Harmonie des Esprits':     'https://cdn.shopify.com/s/files/1/0891/8407/6099/files/demie-display_pokemon_fr_soleil-et-lune_SL11_harmonie-des-esprits_box.png?v=1741957959&width=900',
+  'Demi-Display — Éclipse Cosmique':         'https://cdn.shopify.com/s/files/1/0891/8407/6099/files/demi-display_soleil-et-lune_eclipse-cosmique_SL-12_box.png?v=1741634113&width=900',
+  // ── Épée et Bouclier ────────────────────────────────────────────────────
+  // Vraie demi-display sous blister, de biais (Cards Hunter, relevée le 22/11/2026).
+  'Demi-Display — Voltage Éclatant':         'https://www.cardshunter.fr/wp-content/uploads/2022/07/Voltage-eclatant-demi-display.png',
+  'Demi-Display — Clash des Rebelles':       'https://cdn.shopify.com/s/files/1/0891/8407/6099/files/pokemon-demi-display-18-boosters-clash-des-rebelles.png?v=1748446700&width=900',
+  // ── Écarlate et Violet ──────────────────────────────────────────────────
+  'Demi-Display — Faille Paradoxe':          'https://cdn.shopify.com/s/files/1/0798/3313/7485/files/ProductUltimate20482048-8_dfb036da-ca93-43f2-8957-49cdbf8c0213.png?v=1755243494&width=900',
+  'Demi-Display — Forces Temporelles':       'https://cdn.shopify.com/s/files/1/0798/3313/7485/files/ProductUltimate20482048-9_2862eae5-6ac0-4df4-98c3-209229125d7e.png?v=1755172296&width=900',
+  'Demi-Display — Mascarade Crépusculaire':  'https://liliecollections.com/wp-content/uploads/2025/04/demi-display-ecarlate-et-violet-ev6-mascarade-crepusculaire-fr.png',
+  'Demi-Display — Couronne Stellaire':       'https://missplaybros.com/wp-content/uploads/2024/11/Display-Couronne-Stellaire-Demie-Display-EV07-18-boosters.jpg',
+  'Demi-Display — Étincelles Déferlantes':   'https://www.cardshunter.fr/wp-content/uploads/2026/03/1.webp',
+  'Demi-Display — Aventures Ensemble':       'https://cdn.shopify.com/s/files/1/0798/3313/7485/files/ProductUltimate20482048-8_2457b4c3-75ea-4570-8a69-9e6b85c9cb78.png?v=1755172004&width=900',
+  'Demi-Display — Rivalités Destinées':      'https://cdn.shopify.com/s/files/1/0247/9525/0737/files/Demi-Display-Rivalites-Destinees-Cartes-Pokemon.jpg?v=1754407328&width=900',
+  // ── Méga-Évolution ──────────────────────────────────────────────────────
+  'Demi-Display — Méga-Évolution':           'https://cdn.shopify.com/s/files/1/0247/9525/0737/files/Mega-Evolution-Demi-Display-Cartes-Pokemon.png?v=1761146680&width=900',
+  'Demi-Display — Flammes Fantasmagoriques': 'https://cdn.shopify.com/s/files/1/0247/9525/0737/files/ME02-Display-18-Boosters-Cartes-Pokemon.png?v=1762544503&width=900',
+  'Demi-Display — Équilibre Parfait':        'https://cdn.shopify.com/s/files/1/0247/9525/0737/files/display-equilibre-parfait-vue-2-Cartes-Pokemon.jpg?v=1781855692&width=900',
+  'Demi-Display — Chaos Ascendant':          'https://cdn.shopify.com/s/files/1/0247/9525/0737/files/display-chaos-ascendant-vue-2-Cartes-Pokemon.jpg?v=1781859866&width=900',
+  'Demi-Display — Nuit Noire':               'https://cdn.shopify.com/s/files/1/0247/9525/0737/files/display-nuit-noire-front-Cartes-Pokemon.jpg?v=1784291897&width=900',
+}
+
+// Demi-displays dont on n'a qu'une photo de face (Pokelite, Cards Hunter,
+// Pokesumo, Iconiq) : elle est plaquée sur une boîte en volume
+// (BoiteDemiDisplay3D), vue de trois quarts. Aucune photo pour SL1 à SL6, SL10,
+// EB3, EB5, EB6, EB10 et EV1 à EV3 : même boîte, logo de l'extension en façade.
+const DEMI_DISPLAY_FACES = {
+  'Demi-Display — Tonnerre Perdu':           'https://pokesumo.com/44047-large_default/demi-display-tonnerre-perdu-18-boosters-soleil-et-lune.jpg',
+  'Demi-Display — Épée et Bouclier':         'https://iconiqcards.com/wp-content/uploads/2026/01/img062.jpg',
+  'Demi-Display — Évolution Céleste':        'https://www.pokelite.fr/wp-content/uploads/2025/12/361.webp',
+  'Demi-Display — Poing de Fusion':          'https://www.cardshunter.fr/wp-content/uploads/2026/06/demi-display-Poing-de-Fusion.png',
+  'Demi-Display — Stars Étincelantes':       'https://www.cardshunter.fr/wp-content/uploads/2026/06/demi-display-Stars-Etincelantes.png',
+  'Demi-Display — Origine Perdue':           'https://www.pokelite.fr/wp-content/uploads/2025/12/363.webp',
+  'Demi-Display — Tempête Argentée':         'https://www.pokelite.fr/wp-content/uploads/2025/12/362.webp',
+}
+
+// Visuels sans photo détourée (boîte posée sur un décor, 1500×900, bandes
+// noires) : affichés en plein cadre, recadrés sur la boîte, hors vitrine 3D.
+// Règne Delta (ME06, sorti le 06/11/2026) n'a encore que celui de Chocobonplan.
+const DEMI_DISPLAY_VISUELS = {
+  'Demi-Display — Règne Delta': 'https://cdn.chocobonplan.com/medias/132273/demi-display-18-boosters-me06-regne-delta-visuel-slider_20261030181728.jpg',
+}
+
+const ETB_AJOUTS = [
+  { id: 'ajout-me06',   nom: 'ETB — Règne Delta',                   categorie: 'ETB', tcg_set_id: 'me06',   annee: 2026, recent: true },
+  { id: 'ajout-30th',   nom: 'ETB — 30e Anniversaire',               categorie: 'ETB', tcg_set_id: '30th',   annee: 2026, recent: true },
+  { id: 'ajout-swsh35', nom: 'ETB — La Voie du Maître',              categorie: 'ETB', tcg_set_id: 'swsh3.5', annee: 2020 },
+  { id: 'ajout-sm5',    nom: 'ETB — Ultra-Prisme',                   categorie: 'ETB', tcg_set_id: 'sm5',    annee: 2018 },
+  { id: 'ajout-sm5-2',  nom: 'ETB — Ultra-Prisme — Necrozma Crinière du Couchant', categorie: 'ETB', tcg_set_id: 'sm5', annee: 2018 },
+].map((e) => ({ image_url: null, ...e }))
 
 const EXTRA_ETBS = [
   { id: 'extra-swsh1-2', nom: 'ETB — Épée et Bouclier — Zacian',            categorie: 'ETB', tcg_set_id: 'swsh1', annee: 2020, image_url: null },
@@ -1663,10 +2171,12 @@ const EXTRA_ETBS = [
   { id: 'extra-sv5-2',   nom: 'ETB — Forces Temporelles — Phyllali de Fer',  categorie: 'ETB', tcg_set_id: 'sv05',  annee: 2024, image_url: null },
 ]
 
-function TabPanel({ categorie, onSetClick, token, onLogin }) {
+function TabPanel({ categorie, onSetClick, token, onLogin, admin }) {
   const [items, setItems] = useState([])
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState('')
+  const [suggOuvertes, setSuggOuvertes] = useState(false)
+  const [blocsOuverts, setBlocsOuverts] = useState(new Set())
   const [findingImages, setFindingImages] = useState(false)
   const [imgMsg, setImgMsg] = useState(null)
   // Coffret : la photo montre le contenu réel (boosters, promo, jouets) —
@@ -1676,13 +2186,14 @@ function TabPanel({ categorie, onSetClick, token, onLogin }) {
   // Noms déjà possédés (scellés) : survit à un rechargement, contrairement au
   // seul état local du bouton d'ajout.
   const [ownedNames, setOwnedNames] = useState(new Set())
+  const [prix, setPrix] = useState({})
 
   useEffect(() => {
     setItems([])
     setLoading(true)
     setSearch('')
     setImgMsg(null)
-    fetch(`${API}/api/catalogue?categorie=${categorie}`)
+    fetch(`${API}/api/catalogue?categorie=${encodeURIComponent(categorie)}`)
       .then(r => r.json())
       .then(setItems)
       .catch(() => {})
@@ -1705,16 +2216,16 @@ function TabPanel({ categorie, onSetClick, token, onLogin }) {
     try {
       const res = await fetch(`${API}/api/catalogue/find-images`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: JSON.stringify({ categorie }),
       })
       const data = await res.json()
       if (!res.ok) throw new Error(data.error || 'Erreur.')
-      setImgMsg(`✅ ${data.updated ?? 0} image(s) mise(s) à jour.`)
+      setImgMsg(`${data.updated ?? 0} image${(data.updated ?? 0) > 1 ? 's' : ''} mise${(data.updated ?? 0) > 1 ? 's' : ''} à jour.`)
       const r2 = await fetch(`${API}/api/catalogue?categorie=${categorie}`)
       setItems(await r2.json())
     } catch (err) {
-      setImgMsg(`❌ ${err.message}`)
+      setImgMsg(`La recherche d'images a échoué : ${err.message}`)
     } finally {
       setFindingImages(false)
     }
@@ -1727,45 +2238,118 @@ function TabPanel({ categorie, onSetClick, token, onLogin }) {
       result.push(item)
       EXTRA_ETBS.forEach(e => { if (e.tcg_set_id === item.tcg_set_id) result.push(e) })
     }
-    return result
+    const presents = new Set(result.map((i) => i.nom))
+    for (const e of ETB_AJOUTS) if (!presents.has(e.nom)) result.push(e)
+    // Plus récent d'abord ; les dernières sorties ajoutées passent en tête de leur année.
+    return result.sort((a, b) => (b.annee || 0) - (a.annee || 0) || (b.recent ? 1 : 0) - (a.recent ? 1 : 0))
   })()
-  const filtered = allItems.filter(i => {
-    const q = search.trim().toLowerCase()
-    return !q || i.nom.toLowerCase().includes(q)
-  })
+  // Prix chargés par paquets de 20, dans l'ordre d'affichage.
+  const nomsAffiches = allItems.map((i) => i.nom).join('|')
+  useEffect(() => {
+    setPrix({})
+    const noms = nomsAffiches ? nomsAffiches.split('|') : []
+    if (!noms.length) return
+    let annule = false
+    ;(async () => {
+      for (let i = 0; i < noms.length && !annule; i += 20) {
+        const lot = noms.slice(i, i + 20)
+        try {
+          // L'extension de chaque produit permet au serveur de le relier à Cardmarket.
+          const sets = Object.fromEntries(allItems.filter((it) => lot.includes(it.nom) && it.tcg_set_id).map((it) => [it.nom, it.tcg_set_id]))
+          const r = await api('/api/catalogue/prix', { method: 'POST', body: { noms: lot, sets } })
+          if (!annule) setPrix((p) => ({ ...p, ...r }))
+        } catch {
+          if (!annule) setPrix((p) => ({ ...p, ...Object.fromEntries(lot.map((n) => [n, null])) }))
+        }
+      }
+    })()
+    return () => { annule = true }
+  }, [nomsAffiches])
+
+  // Recherche sur le nom, l'extension et le bloc, sans tenir compte des accents.
+  const q = sansAccent(search)
+  const filtered = allItems.filter((i) => !q || correspond(`${i.nom} ${blocDe(i) || ''}`, q))
+  // Suggestions sous la barre de recherche : les blocs, chacun avec une flèche
+  // qui déplie ses extensions juste en dessous (demande utilisateur).
+  const compte = (f) => allItems.filter((i) => correspond(`${i.nom} ${blocDe(i) || ''}`, sansAccent(f))).length
+  const groupes = []
+  for (const i of allItems) {
+    const b = blocDe(i) || 'Autres', e = extensionDe(i)
+    let g = groupes.find((x) => x.bloc === b)
+    if (!g) groupes.push(g = { bloc: b, extensions: [] })
+    if (e && !g.extensions.includes(e)) g.extensions.push(e)
+  }
+  // En tapant : un bloc reste s'il correspond, ou si l'une de ses extensions
+  // correspond (il est alors déplié sur les seules extensions trouvées).
+  const suggestions = groupes.map((g) => {
+    const blocTrouve = !q || correspond(g.bloc, q)
+    const exts = blocTrouve ? g.extensions : g.extensions.filter((e) => correspond(e, q))
+    return { ...g, extensions: exts, deplie: blocsOuverts.has(g.bloc) || (!blocTrouve && exts.length > 0) }
+  }).filter((g) => g.extensions.length > 0 || (!q || correspond(g.bloc, q)))
 
   const withImg = items.filter(i => i.image_url).length
 
   return (
     <div>
-      <div className="flex flex-col sm:flex-row gap-3 mb-5 items-start sm:items-center">
-        <input
-          type="text"
-          value={search}
-          onChange={e => setSearch(e.target.value)}
-          placeholder={`Rechercher un ${categorie}...`}
-          className="flex-1 px-4 py-2.5 rounded-full border-2 border-gray-300 focus:border-poke-dark outline-none text-sm"
-        />
-        <div className="flex flex-col items-end gap-1 shrink-0">
-          <button
-            onClick={handleFindImages}
-            disabled={findingImages}
-            className="px-4 py-2 rounded-full border-2 border-poke-dark bg-poke-yellow font-bold text-sm cursor-pointer disabled:opacity-60 hover:bg-yellow-300 transition-colors whitespace-nowrap"
-          >
-            {findingImages ? '⏳ Recherche images...' : '🖼️ Trouver images officielles'}
-          </button>
-          {items.length > 0 && (
-            <span className="text-xs text-gray-400">{withImg}/{items.length} avec image</span>
+      <div className="flex flex-col sm:flex-row gap-3 mb-5 items-stretch sm:items-center">
+        <label className="sr-only" htmlFor="cat-search">Rechercher</label>
+        <div className="relative flex-1">
+          <input
+            id="cat-search"
+            type="search"
+            value={search}
+            onChange={e => { setSearch(e.target.value); setSuggOuvertes(true) }}
+            onFocus={() => setSuggOuvertes(true)}
+            onBlur={() => setTimeout(() => setSuggOuvertes(false), 150)}
+            onKeyDown={(e) => { if (e.key === 'Escape') setSuggOuvertes(false) }}
+            placeholder="Rechercher par nom, extension ou bloc"
+            className="field w-full"
+            autoComplete="off"
+            aria-expanded={suggOuvertes}
+            aria-controls="cat-suggestions"
+          />
+          {suggOuvertes && suggestions.length > 0 && (
+            <div id="cat-suggestions" role="listbox"
+              className="absolute z-30 left-0 right-0 mt-2 max-h-96 overflow-y-auto rounded-2xl border border-line bg-surface shadow-xl p-2 text-sm">
+              {suggestions.map((g) => {
+                const choisir = (s) => (e) => { e.preventDefault(); setSearch(s); setSuggOuvertes(false) }
+                return (
+                  <div key={g.bloc}>
+                    <div className="flex items-center gap-1 rounded-xl hover:bg-surface-2">
+                      {/* Le nom du bloc affiche tous ses produits ; la flèche déplie ses extensions. */}
+                      <button type="button" role="option" aria-selected={sansAccent(g.bloc) === q} onMouseDown={choisir(g.bloc)}
+                        className="flex-1 flex items-center justify-between gap-3 px-3 py-2 text-left font-semibold cursor-pointer">
+                        <LogoSuggestion nom={g.bloc} sources={LOGOS_BLOCS[g.bloc] ? [LOGOS_BLOCS[g.bloc]] : []} grand />
+                        <span className="text-xs font-normal text-ink-soft tabular">{compte(g.bloc)}</span>
+                      </button>
+                      {g.extensions.length > 0 && (
+                        <button type="button" aria-label={`${g.deplie ? 'Replier' : 'Voir'} les extensions de ${g.bloc}`} aria-expanded={g.deplie}
+                          onMouseDown={(e) => { e.preventDefault(); setBlocsOuverts((s) => { const n = new Set(s); n.has(g.bloc) ? n.delete(g.bloc) : n.add(g.bloc); return n }) }}
+                          className="shrink-0 w-9 h-9 grid place-items-center rounded-lg text-ink-soft hover:text-ink hover:bg-surface cursor-pointer">
+                          <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" className={`transition-transform ${g.deplie ? 'rotate-90' : ''}`}>
+                            <path d="M6 3l5 5-5 5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                          </svg>
+                        </button>
+                      )}
+                    </div>
+                    {g.deplie && g.extensions.map((ext) => (
+                      <button key={ext} type="button" role="option" aria-selected={sansAccent(ext) === q} onMouseDown={choisir(ext)}
+                        className="w-full flex items-center justify-between gap-3 rounded-xl pl-8 pr-3 py-1.5 text-left hover:bg-surface-2 cursor-pointer">
+                        <LogoSuggestion nom={ext} sources={logosExtension(allItems.find((i) => extensionDe(i) === ext))} />
+                        <span className="text-xs text-ink-soft tabular">{allItems.filter((i) => extensionDe(i) === ext).length}</span>
+                      </button>
+                    ))}
+                  </div>
+                )
+              })}
+            </div>
           )}
         </div>
+        <ReleveGroupe categorie={categorie} noms={allItems.map((i) => i.nom)} />
       </div>
 
-      {imgMsg && <p className="text-center text-sm font-semibold mb-4">{imgMsg}</p>}
-
-      {loading && <p className="text-center text-gray-500 my-10">Chargement...</p>}
-
       {!loading && filtered.length === 0 && (
-        <div className="text-center my-12 text-gray-400">
+        <div className="text-center my-12">
           {categorie === 'Promo' ? (
             <>
               <div className="flex flex-wrap items-center justify-center gap-x-6 gap-y-4 max-w-3xl mx-auto mb-4">
@@ -1773,18 +2357,15 @@ function TabPanel({ categorie, onSetClick, token, onLogin }) {
                   <img key={b.name} src={b.logo} alt={b.name} title={b.name} className="h-12 w-auto object-contain" />
                 ))}
               </div>
-              <p className="font-semibold text-gray-600">Aucune promo cataloguée pour l'instant</p>
+              <p className="font-display font-bold text-lg">Aucune promo cataloguée pour l'instant</p>
             </>
           ) : (
             <>
-              <p className="text-4xl mb-3">{categorie === 'ETB' ? '🎁' : categorie === 'Bundle' ? '🎒' : '📦'}</p>
-              <p className="font-semibold text-gray-600">
-                {search ? 'Aucun résultat' : `Aucun ${categorie} trouvé`}
-              </p>
+              <Empty title={search ? `Aucun résultat pour « ${search} »` : `Aucun produit dans cette catégorie`} />
             </>
           )}
           {!search && (
-            <p className="text-sm mt-1">Exécutez <code className="bg-gray-100 px-1 rounded">node server/seed-catalogue.js</code> pour peupler le catalogue.</p>
+            <p className="text-sm text-ink-soft">Lance <code className="bg-screen px-1.5 py-0.5 rounded">npm run base-locale</code> ou les scripts seed pour remplir le catalogue.</p>
           )}
         </div>
       )}
@@ -1796,36 +2377,123 @@ function TabPanel({ categorie, onSetClick, token, onLogin }) {
           casserait le positionnement des enfants `fixed`. Une 6e colonne
           prend le relais au-delà de 1536px pour éviter des cartes trop
           larges sur très grand écran. */}
-      <div className="[--bleed:calc(100vw_-_3rem)] w-[var(--bleed)] ml-[calc((100%_-_var(--bleed))/2)] grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-5">
-        {filtered.map(item => (
+      <div className="[--bleed:calc(100vw_-_3rem)] w-[var(--bleed)] ml-[calc((100%_-_var(--bleed))/2)] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-6">
+        {filtered.map((item, i) => (
           <ProductCard
             key={item.id}
+            index={i}
             item={item}
             onSetClick={onSetClick}
-            onPreview={(categorie === 'Coffret' || categorie === 'Pokébox' || categorie === 'Duo Pack' || categorie === 'UPC') ? setPreviewItem : undefined}
+            onPreview={['Coffret', 'Pokébox', 'Duo Pack', 'UPC'].includes(categorie) ? setPreviewItem : undefined}
             token={token}
             onLogin={onLogin}
             owned={ownedNames.has(item.nom)}
+            prix={prix[item.nom]}
+            admin={admin}
+            onPrixFr={(manuelFr) => setPrix((p) => ({ ...p, [item.nom]: { ...p[item.nom], manuelFr } }))}
           />
         ))}
       </div>
 
-      {previewItem && (
-        <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4" onClick={() => setPreviewItem(null)}>
-          <div className="bg-white rounded-2xl p-4 max-w-lg w-full shadow-xl" onClick={e => e.stopPropagation()}>
-            <img src={previewItem.image} alt={previewItem.nom} className="w-full rounded-lg object-contain max-h-[75vh]" />
-            <p className="mt-3 text-center font-bold text-sm">{previewItem.nom.replace(/^(Coffret|Pokébox) — /, '')}</p>
-            <button onClick={() => setPreviewItem(null)} className="mt-3 w-full py-2 rounded-full border-2 border-poke-dark font-bold hover:bg-gray-50">Fermer</button>
-          </div>
+      {admin && items.length > 0 && (
+        <div className="mt-10 flex flex-wrap items-center justify-center gap-3 text-sm text-ink-soft">
+          <span className="tabular">{withImg} sur {items.length} produits du référentiel avec photo</span>
+          <button onClick={handleFindImages} disabled={findingImages} className="btn btn-sm">
+            {findingImages ? 'Recherche des images…' : 'Trouver les images manquantes'}
+          </button>
+          {imgMsg && <span className="font-semibold text-ink">{imgMsg}</span>}
         </div>
       )}
+
+      <Modal open={!!previewItem} onClose={() => setPreviewItem(null)} title={previewItem ? previewItem.nom.replace(/^(Coffret|Pokébox) — /, '') : ''}>
+        {previewItem && <img src={previewItem.image} alt={previewItem.nom} className="w-full rounded-xl object-contain max-h-[70vh] bg-screen" />}
+      </Modal>
     </div>
+  )
+}
+
+// Onglet « Cartes promo » : une tuile par série de promos officielles « Black
+// Star » (sets TCGdex), ouvrant la liste de ses cartes comme une extension.
+// Logos « bloc + PROMO » repris de Pokécardex (demande utilisateur), copiés
+// dans public/images/promos/<setId>.png ; étoile noire et sigle si l'un
+// d'eux ne charge pas.
+const SETS_PROMO = [
+  { setId: 'mep',   nom: 'Promos Méga-Évolution',      sigle: 'MEP',   serie: 'Méga-Évolution',      annee: 2025 },
+  { setId: 'svp',   nom: 'Promos Écarlate et Violet',  sigle: 'SVP',   serie: 'Écarlate et Violet',  annee: 2023 },
+  { setId: 'swshp', nom: 'Promos Épée et Bouclier',    sigle: 'SWSH',  serie: 'Épée et Bouclier',    annee: 2019 },
+  { setId: 'smp',   nom: 'Promos Soleil et Lune',      sigle: 'SM',    serie: 'Soleil et Lune',      annee: 2017 },
+  { setId: 'xyp',   nom: 'Promos XY',                  sigle: 'XY',    serie: 'XY',                  annee: 2013 },
+  { setId: 'bwp',   nom: 'Promos Noir & Blanc',        sigle: 'BW',    serie: 'Noir & Blanc',        annee: 2011 },
+  { setId: 'hgssp', nom: 'Promos HeartGold SoulSilver', sigle: 'HGSS', serie: 'HeartGold SoulSilver', annee: 2010 },
+  { setId: 'dpp',   nom: 'Promos Diamant & Perle',     sigle: 'DP',    serie: 'Diamant & Perle',     annee: 2007 },
+  // Séries POP (Pokémon Organized Play), 17 cartes chacune, regroupées comme
+  // chez Pokécardex. POP 5, 6 et 8 n'existent qu'en anglais chez TCGdex.
+  { setId: 'pop9',  nom: 'POP Série 9',                sigle: 'POP 9', serie: 'POP',                 annee: 2009 },
+  { setId: 'pop8',  nom: 'POP Série 8',                sigle: 'POP 8', serie: 'POP',                 annee: 2008 },
+  { setId: 'pop7',  nom: 'POP Série 7',                sigle: 'POP 7', serie: 'POP',                 annee: 2008 },
+  { setId: 'pop6',  nom: 'POP Série 6',                sigle: 'POP 6', serie: 'POP',                 annee: 2007 },
+  { setId: 'pop5',  nom: 'POP Série 5',                sigle: 'POP 5', serie: 'POP',                 annee: 2007 },
+  { setId: 'pop4',  nom: 'POP Série 4',                sigle: 'POP 4', serie: 'POP',                 annee: 2006 },
+  { setId: 'pop3',  nom: 'POP Série 3',                sigle: 'POP 3', serie: 'POP',                 annee: 2006 },
+  { setId: 'pop2',  nom: 'POP Série 2',                sigle: 'POP 2', serie: 'POP',                 annee: 2005 },
+  { setId: 'pop1',  nom: 'POP Série 1',                sigle: 'POP 1', serie: 'POP',                 annee: 2004 },
+  { setId: 'np',    nom: 'Promos Nintendo',            sigle: 'NP',    serie: 'POP',                 annee: 2003 },
+  { setId: 'basep', nom: 'Promos Wizards',             sigle: 'WotC',  serie: 'Base',                annee: 1999 },
+]
+
+// Deux boutons dans l'onglet : promos « Black Star » et séries POP, à ne pas
+// mélanger (demande utilisateur).
+// (Les promos Nintendo, bloc « POP » chez TCGdex, restent dans « Promos ».)
+const estPop = (s) => /^pop\d$/.test(s.setId)
+
+function PromosPanel({ onSetClick }) {
+  const [logosKO, setLogosKO] = useState(new Set())
+  const [famille, setFamille] = useState('promo')
+  const sets = SETS_PROMO.filter((s) => (famille === 'pop') === estPop(s))
+  return (
+    <>
+    <div className="mb-4">
+      <Segmented label="Type de cartes promo" value={famille} onChange={setFamille}
+        options={[{ value: 'promo', label: 'Promos' }, { value: 'pop', label: 'POP' }]} />
+    </div>
+    <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+      {sets.map((s, index) => {
+        const logo = logosKO.has(s.setId) ? null : `/images/promos/${s.setId}.png`
+        return (
+          <Holo key={s.setId} max={6} style={{ '--i': index % 24 }}
+            className="rise bg-surface border border-line rounded-[18px] overflow-hidden flex flex-col cursor-pointer hover:border-ink"
+            onClick={() => { onSetClick(s.setId, s.nom, logo); }}>
+            <div className="scene h-48 flex items-center justify-center p-6">
+              {logo ? (
+                <img src={logo} alt={s.nom} loading="lazy" className="max-h-full max-w-full object-contain"
+                  onError={() => setLogosKO((k) => new Set(k).add(s.setId))} />
+              ) : (
+                <div className="flex flex-col items-center gap-2 text-[#14121f]">
+                  <span aria-hidden="true" className="text-6xl leading-none [text-shadow:0_0_2px_#fff,0_0_14px_rgba(255,214,0,.7)]">★</span>
+                  <span className="font-display font-bold text-2xl tracking-wide">{s.sigle} PROMO</span>
+                </div>
+              )}
+            </div>
+            <div className="p-4 flex flex-col gap-1">
+              <div className="flex items-center justify-between gap-2 text-xs text-ink-soft">
+                <span className="font-semibold truncate">{s.serie}</span>
+                <span className="tabular ml-auto">{s.annee}</span>
+              </div>
+              <p className="font-display font-bold leading-snug">{s.nom}</p>
+              <p className="text-sm text-ink-soft">Voir les cartes promo de la série</p>
+            </div>
+          </Holo>
+        )
+      })}
+    </div>
+    </>
   )
 }
 
 const TABS = [
   { key: 'ETB',     label: 'ETB',     emoji: '🎁', title: 'Elite Trainer Box' },
   { key: 'Display', label: 'Display', emoji: '📦', title: 'Displays' },
+  { key: 'Demi-Display', label: 'Demi-Display', emoji: '🗃️', title: 'Demi-Displays (18 boosters)' },
   { key: 'Bundle',  label: 'Bundle',  emoji: '🎒', title: 'Bundles' },
   { key: 'Mini Tin', label: 'Mini Tin', emoji: '🥫', title: 'Mini Tins' },
   { key: 'Kit AP',   label: 'Kit AP',   emoji: '🧃', title: 'Kit AP' },
@@ -1834,12 +2502,50 @@ const TABS = [
   { key: 'Pokébox',  label: 'Pokébox',  emoji: '🛢️', title: 'Pokébox' },
   { key: 'Duo Pack', label: 'Duo Pack', emoji: '✌️', title: 'Duo Pack' },
   { key: 'UPC',      label: 'UPC',      emoji: '👑', title: 'Ultra-Premium Collection' },
+  { key: 'Promo',    label: 'Cartes promo', emoji: '⭐', title: 'Cartes promotionnelles' },
+  { key: 'Booster',  label: 'Booster',  emoji: '🃏', title: 'Boosters' },
 ]
 
-export default function CataloguePage({ token, onLogin }) {
+// Photo d'un produit scellé d'après son nom, même écrit librement
+// (« ETB Évolutions Prismatiques » pour « ETB — Évolutions Prismatiques ») :
+// nom exact d'abord, sinon le produit de la même catégorie dont tous les mots
+// figurent dans le nom, le plus précis l'emportant.
+const sansAccent = (t) => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+// `exacte` : seulement une photo enregistrée sous ce nom exact, sans deviner.
+export function photoProduit(nom, { exacte = false } = {}) {
+  if (!nom) return null
+  const cartes = [PHOTOS_AJOUTS, ETB_BOX_MAP, DEMI_DISPLAY_BOX_MAP, DEMI_DISPLAY_FACES, DISPLAY_BOX_MAP, BUNDLE_BOX_MAP, BUNDLE_SEUL_MAP, MINITIN_BOX_MAP, MINITIN_SEULE_MAP, KITAP_BOX_MAP, TRIPACK_BOX_MAP, COFFRET_BOX_MAP, POKEBOX_BOX_MAP, DUOPACK_BOX_MAP, UPC_BOX_MAP, BOOSTER_MAP]
+  for (const c of cartes) if (c[nom]) return c[nom]
+  if (exacte) return null
+  const mots = new Set(sansAccent(nom).split(' '))
+  // « Demi-Display — X » contient tous les mots de « Display — X » : sans cette
+  // exclusion, un demi-display sans photo prendrait celle du Display complet.
+  const demi = mots.has('demi')
+  const tinSeule = mots.has('seule')
+  let meilleur = null, taille = 0
+  for (const c of cartes) {
+    if (demi && c === DISPLAY_BOX_MAP) continue
+    if (tinSeule && c === MINITIN_BOX_MAP) continue
+    for (const [cle, url] of Object.entries(c)) {
+      const m = sansAccent(cle).split(' ')
+      if (m.length > taille && m.every((x) => mots.has(x))) { meilleur = url; taille = m.length }
+    }
+  }
+  return meilleur
+}
+
+export default function CataloguePage({ token, onLogin, admin = false }) {
   const [tab, setTab] = useState('ETB')
+  // Onglet Bundle : la caisse de 10 bundles ou le bundle seul (deux catégories en base).
+  const [formatBundle, setFormatBundle] = useState('Display Bundle')
+  // Onglet Mini Tin : la boîte de 10 mini tins ou la mini tin seule (deux catégories en base).
+  const [formatMiniTin, setFormatMiniTin] = useState('Mini Tin')
   const [selectedSet, setSelectedSet] = useState(null) // { setId, name, logo }
   const activeTab = TABS.find(t => t.key === tab)
+  const categorie = tab === 'Bundle' ? formatBundle : tab === 'Mini Tin' ? formatMiniTin : tab
+  const titre = tab === 'Bundle' ? (formatBundle === 'Bundle' ? 'Bundles seuls (6 boosters)' : 'Displays de bundles (10 bundles)')
+    : tab === 'Mini Tin' ? (formatMiniTin === 'Mini Tin seule' ? 'Mini Tins seules' : 'Displays de mini tins (10 mini tins)')
+    : activeTab.title
 
   if (selectedSet) {
     return (
@@ -1847,6 +2553,7 @@ export default function CataloguePage({ token, onLogin }) {
         setId={selectedSet.setId}
         setName={selectedSet.name}
         setLogo={selectedSet.logo}
+        produit={selectedSet.produit}
         token={token}
         onLogin={onLogin}
         onBack={() => setSelectedSet(null)}
@@ -1854,35 +2561,37 @@ export default function CataloguePage({ token, onLogin }) {
     )
   }
 
-  function handleSetClick(setId, name, logo) {
-    setSelectedSet({ setId, name, logo })
+  function handleSetClick(setId, name, logo, produit) {
+    setSelectedSet({ setId, name, logo, produit })
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
   return (
-    <div className="py-4 pb-10">
-      <h1 className="text-center text-3xl font-bold mb-1">
-        {activeTab.emoji} {activeTab.title}
-      </h1>
-      <p className="text-center text-sm text-gray-400 mb-6">
-        Catalogue complet depuis 1999 · du plus récent au plus ancien
-      </p>
+    <div className="pb-16">
+      <h1 className="pt-6 mb-4 text-4xl sm:text-5xl">{titre}</h1>
 
-      <div className="flex justify-center gap-3 mb-6">
-        {TABS.map(t => (
-          <button
-            key={t.key}
-            onClick={() => setTab(t.key)}
-            className={`px-6 py-2.5 rounded-full border-2 border-poke-dark font-bold text-sm cursor-pointer transition-colors ${
-              tab === t.key ? 'bg-poke-yellow' : 'bg-white hover:bg-gray-50'
-            }`}
-          >
-            {t.emoji} {t.label}
-          </button>
-        ))}
+      <div className="mb-4">
+        <Segmented label="Catégorie" value={tab} onChange={setTab}
+          options={TABS.map((t) => ({ value: t.key, label: t.label }))} />
       </div>
 
-      <TabPanel key={tab} categorie={tab} onSetClick={handleSetClick} token={token} onLogin={onLogin} />
+      {tab === 'Bundle' && (
+        <div className="mb-4">
+          <Segmented label="Format du bundle" value={formatBundle} onChange={setFormatBundle}
+            options={[{ value: 'Display Bundle', label: 'Display de bundle' }, { value: 'Bundle', label: 'Bundle seul' }]} />
+        </div>
+      )}
+
+      {tab === 'Mini Tin' && (
+        <div className="mb-4">
+          <Segmented label="Format de la mini tin" value={formatMiniTin} onChange={setFormatMiniTin}
+            options={[{ value: 'Mini Tin', label: 'Display de mini tins' }, { value: 'Mini Tin seule', label: 'Mini Tin seule' }]} />
+        </div>
+      )}
+
+      {tab === 'Promo'
+        ? <PromosPanel onSetClick={handleSetClick} />
+        : <TabPanel key={categorie} categorie={categorie} onSetClick={handleSetClick} token={token} onLogin={onLogin} admin={admin} />}
     </div>
   )
 }

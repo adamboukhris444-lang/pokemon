@@ -189,7 +189,7 @@ const TRIPACK_SETS = [
   // Écarlate et Violet / Méga-Évolution
   'sv01', 'sv02', 'sv03', 'sv04', 'sv04.5', 'sv05', 'sv06', 'sv06.5', 'sv07',
   'sv08', 'sv08.5', 'sv09', 'sv10', 'sv10.5b', 'sv10.5w',
-  'me01', 'me02', 'me02.5', 'me03', 'me04', 'me05',
+  'me01', 'me02', 'me02.5', 'me03', 'me04', 'me05', 'me06',
 ]
 
 async function fetchSetDetail(id) {
@@ -224,6 +224,18 @@ async function main() {
        ON CONFLICT (nom) DO UPDATE SET annee = $2, date_sortie = $3, tcg_set_id = $4, origine = 'tcgdex.dev'`,
       [`Tripack — ${d.name}`, year, dateSortie, id]
     )
+    cnt++
+  }
+
+  // Double Danger (dc1, mars 2015) : vendu en France uniquement en deux tripacks,
+  // Team Aqua (Kyogre) et Team Magma (Groudon), jamais en display ni booster
+  // seul (Poképédia, page « Double Danger »).
+  for (const variante of ['Team Aqua', 'Team Magma']) {
+    await pool.query(
+      `INSERT INTO referentiel (nom, categorie, source, origine, annee, date_sortie, image_url, tcg_set_id)
+       VALUES ($1, 'Tripack', 'manuel', 'pokepedia.fr', 2015, '2015-03-25', NULL, 'dc1')
+       ON CONFLICT (nom) DO UPDATE SET annee = 2015, date_sortie = '2015-03-25', tcg_set_id = 'dc1'`,
+      [`Tripack — Double Danger — ${variante}`])
     cnt++
   }
 

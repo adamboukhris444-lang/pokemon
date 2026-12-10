@@ -9,10 +9,13 @@ const BASE = 'https://api.tcgdex.net/v2/fr'
 // (le SKU existe sous forme individuelle même là où aucune caisse de 10 n'a
 // été trouvée), plus me03 (Équilibre Parfait) qui a un Bundle à l'unité mais
 // pas de caisse.
+// Épée et Bouclier (EB01 à EB12) : le vrai Kit d'Avant-Première (« Build &
+// Battle Box » chez Cardmarket), ajouté à la demande (23/11/2026).
 const KITAP_SETS = [
+  'swsh1', 'swsh2', 'swsh3', 'swsh4', 'swsh5', 'swsh6', 'swsh7', 'swsh8', 'swsh9', 'swsh10', 'swsh11', 'swsh12',
   'sv03.5', 'sv04.5', 'sv05', 'sv06', 'sv06.5', 'sv07',
   'sv08', 'sv08.5', 'sv09', 'sv10', 'sv10.5b', 'sv10.5w',
-  'me02.5', 'me03',
+  'me02.5', 'me03', 'me04', 'me06',
 ]
 
 async function fetchSetDetail(id) {

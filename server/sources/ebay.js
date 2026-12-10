@@ -51,12 +51,109 @@ export function isConfigured() {
   return Boolean(process.env.EBAY_CLIENT_ID && process.env.EBAY_CLIENT_SECRET)
 }
 
-// Renvoie { price, samples } ou null si rien trouvé.
-export async function getPrice(query) {
-  const token = await getAppToken()
-  const url = `${SEARCH_URL}?q=${encodeURIComponent(query)}&limit=50&filter=buyingOptions:{FIXED_PRICE}`
+// Catégorie eBay « JCC : cartes à l'unité » (Pokémon et autres jeux de cartes).
+export const CATEGORIE_CARTES = '183454'
 
-  const res = await fetch(url, {
+// Une cote française ne doit refléter que des exemplaires français, bruts et
+// vendus à l'unité. Les filtres eBay (langue, gradée) reposent sur ce que le
+// vendeur a renseigné : le titre sert de second filet.
+// Mot entier, accents compris : \b ne connaît que l'ASCII et raterait « Gradé ».
+const mots = (motif) => new RegExp(String.raw`(?<![\p{L}\d])(?:${motif})(?![\p{L}\d])`, 'iu')
+const TITRE_ETRANGER = mots('japan(?:ese)?|japonaise?|jap|jpn?|english|anglaise?|eng|korean|coréen(?:ne)?|coreen(?:ne)?|chinese|chinoise?|deutsch|allemande?|italien(?:ne)?|italian|espagnole?|tha[iï]|thaïlandaise?|thailandaise?|indon[ée]sien(?:ne)?|indonesian')
+const TITRE_GRADEE = mots('psa|pca|cgc|cgg|bgs|beckett|collect ?aura|sfg|gradée?s?|gradee?s?|graded|note \d+')
+const TITRE_HORS_SUJET = mots('lot|proxy|custom|fake|repro|fan ?art|orica')
+
+export function titreAccepte(titre) {
+  return !TITRE_ETRANGER.test(titre) && !TITRE_GRADEE.test(titre) && !TITRE_HORS_SUJET.test(titre)
+}
+
+// Écarte les prix aberrants (écart interquartile) avant la médiane : un
+// vendeur à 999 € ou une annonce à 1 € ne doivent pas déplacer la cote.
+// ── Les 3 dernières ventes ───────────────────────────────────────────────────
+// Le prix d'un article est la médiane de ses 3 ventes eBay les plus récentes,
+// tous relevés confondus : une vente ancienne ou isolée ne pèse plus. Les dates
+// viennent du texte eBay (« Vendu le 7 nov. 2026 »).
+export const DERNIERES_VENTES = 3
+const MOIS = { janv: 0, fevr: 1, mars: 2, avr: 3, mai: 4, juin: 5, juil: 6, aout: 7, sept: 8, oct: 9, nov: 10, dec: 11 }
+export function dateVente(texte) {
+  const m = String(texte || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().match(/(\d{1,2})\s+([a-z]+)\.?\s+(\d{4})/)
+  if (!m) return null
+  const mois = MOIS[m[2].slice(0, 4)] ?? MOIS[m[2].slice(0, 3)] ?? MOIS[m[2]]
+  return mois === undefined ? null : new Date(Number(m[3]), mois, Number(m[1])).getTime()
+}
+const mediane3 = (prix) => {
+  const t = [...prix].sort((a, b) => a - b)
+  return t.length % 2 ? t[(t.length - 1) / 2] : (t[t.length / 2 - 1] + t[t.length / 2]) / 2
+}
+// releves : [{ ventes: [{ prix, date, titre }], created_at }], du plus récent au plus ancien.
+export function dernieresVentes(releves) {
+  const vues = new Set(), toutes = []
+  releves.forEach((r, ir) => (r.ventes || []).forEach((v, iv) => {
+    const prix = Number(v.prix)
+    if (!(prix > 0)) return
+    const cle = `${v.titre}|${prix}|${v.date}`
+    if (vues.has(cle)) return
+    vues.add(cle)
+    // Sans date lisible : la date du relevé, et l'ordre de la page eBay.
+    toutes.push({ prix, quand: dateVente(v.date) ?? new Date(r.created_at).getTime(), ordre: ir * 1000 + iv })
+  }))
+  if (!toutes.length) return null
+  // Prix aberrants écartés quand l'historique suffit (5 ventes ou plus) : une
+  // enchère partie à 1 € (port facturé à part) ou un lot mal titré ne doivent
+  // pas faire partie des 3 dernières ventes.
+  // Seuil bas tiré du 3e quartile : un vendeur qui enchaîne les enchères à 1 €
+  // peut tirer la médiane elle-même vers le bas.
+  if (toutes.length >= 5) {
+    const tries = toutes.map((v) => v.prix).sort((a, b) => a - b)
+    const m = mediane3(tries), q3 = tries[Math.floor((tries.length - 1) * 0.75)]
+    const gardees = toutes.filter((v) => v.prix >= q3 * 0.4 && v.prix <= m * 2.5)
+    // Historique trop dispersé pour trancher : on garde tout plutôt que rien.
+    if (gardees.length >= DERNIERES_VENTES) {
+      toutes.length = 0
+      toutes.push(...gardees)
+    }
+  }
+  toutes.sort((a, b) => b.quand - a.quand || a.ordre - b.ordre)
+  const dernieres = toutes.slice(0, DERNIERES_VENTES).map((v) => v.prix)
+  const avant = toutes.slice(DERNIERES_VENTES, DERNIERES_VENTES * 2).map((v) => v.prix)
+  const mediane = Math.round(mediane3(dernieres) * 100) / 100
+  const precedente = avant.length ? mediane3(avant) : null
+  return {
+    mediane, nb: dernieres.length, total: toutes.length,
+    min: Math.min(...dernieres), max: Math.max(...dernieres),
+    derniere: new Date(toutes[0].quand).toISOString(),
+    variation: precedente ? (mediane - precedente) / precedente : null,
+  }
+}
+
+export function medianeRobuste(prix) {
+  const tries = [...prix].sort((a, b) => a - b)
+  if (tries.length < 5) return { prix: median(tries), retenus: tries }
+  const q = (p) => tries[Math.floor((tries.length - 1) * p)]
+  const [q1, q3] = [q(0.25), q(0.75)]
+  const marge = (q3 - q1) * 1.5
+  const retenus = tries.filter((n) => n >= q1 - marge && n <= q3 + marge)
+  return { prix: median(retenus), retenus }
+}
+
+export function urlRecherche(query, { carte = false } = {}) {
+  const params = new URLSearchParams({ q: query, limit: '100', filter: 'buyingOptions:{FIXED_PRICE},priceCurrency:EUR' })
+  if (carte) {
+    // Noms d'aspects localisés : ce sont ceux de la place de marché EBAY_FR.
+    params.set('category_ids', CATEGORIE_CARTES)
+    params.set('aspect_filter', `categoryId:${CATEGORIE_CARTES},Langue:{Français},Gradée:{Non}`)
+  }
+  return `${SEARCH_URL}?${params}`
+}
+
+// Médiane des annonces à prix fixe en cours, exemplaires français non gradés.
+// La Browse API ne donne pas les ventes conclues (réservées à l'API Marketplace
+// Insights, sur agrément d'eBay) : c'est un prix demandé, pas un prix payé.
+// `carte` : active les filtres de catégorie, langue et gradation.
+// Renvoie { price, samples, min, max } ou null sous 3 annonces exploitables.
+export async function getPrice(query, { carte = false } = {}) {
+  const token = await getAppToken()
+  const res = await fetch(urlRecherche(query, { carte }), {
     headers: {
       Authorization: `Bearer ${token}`,
       'X-EBAY-C-MARKETPLACE-ID': MARKETPLACE,
@@ -66,9 +163,11 @@ export async function getPrice(query) {
 
   const data = await res.json()
   const prices = (data.itemSummaries || [])
+    .filter((it) => titreAccepte(it.title || ''))
     .map((it) => Number(it.price?.value))
     .filter((n) => Number.isFinite(n) && n > 0)
 
-  if (prices.length === 0) return null
-  return { price: Number(median(prices).toFixed(2)), samples: prices.length }
+  if (prices.length < 3) return null
+  const { prix, retenus } = medianeRobuste(prices)
+  return { price: Number(prix.toFixed(2)), samples: retenus.length, min: retenus[0], max: retenus.at(-1) }
 }

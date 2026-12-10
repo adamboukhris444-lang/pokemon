@@ -20,12 +20,17 @@ export async function checkPassword(password, hash) {
   return bcrypt.compare(password, hash)
 }
 
+// Comptes supprimés (chargés au démarrage, voir server/compte.js) : leurs
+// jetons encore valides sont refusés.
+export const comptesSupprimes = new Set()
+
 export function authMiddleware(req, res, next) {
   const header = req.headers.authorization
   const token = header?.startsWith('Bearer ') ? header.slice(7) : req.cookies?.token
   if (!token) return res.status(401).json({ error: 'Non authentifié.' })
   try {
     req.user = verifyToken(token)
+    if (comptesSupprimes.has(req.user.id)) return res.status(401).json({ error: 'Ce compte a été supprimé.' })
     next()
   } catch {
     res.status(401).json({ error: 'Token invalide ou expiré.' })

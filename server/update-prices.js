@@ -12,6 +12,7 @@
 import 'dotenv/config'
 import { pool } from './db.js'
 import * as ebay from './sources/ebay.js'
+import { noterCote } from './portefeuille.js'
 import * as cardmarket from './sources/cardmarket.js'
 import * as vinted from './sources/vinted.js'
 
@@ -55,7 +56,10 @@ async function main() {
 
     for (const source of sources) {
       try {
-        const r = await source.getPrice(item.nom)
+        // Une carte se cherche avec son numéro : le nom seul mélangerait toutes ses impressions.
+        const carte = item.type === 'carte'
+        const query = carte && item.numero_carte ? `${item.nom} ${item.numero_carte}` : item.nom
+        const r = await source.getPrice(query, { carte })
         if (r && r.price > 0) {
           result = r
           usedSource = source.id
@@ -84,6 +88,7 @@ async function main() {
          WHERE id = $4`,
         [result.price, usedSource, result.samples, item.id]
       )
+      await noterCote(item.id, result.price, usedSource)
       updated++
     }
   }

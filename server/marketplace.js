@@ -1,0 +1,815 @@
+// Marketplace entre membres et Bourse alimentée par les ventes conclues.
+//
+// Cycle d'une annonce :
+//   active ──(un membre achète)──▶ reservee ──(le vendeur confirme)──▶ vendue
+//                                     └──(refus ou annulation)──▶ active
+//
+// Chaque commande est une ligne `vente`. Seules les ventes `conclue` comptent
+// pour la Bourse : un prix affiché n'est qu'une intention, un prix payé est une
+// cote. Quand l'annonce provient de la collection du vendeur (`item_id`), la
+// confirmation inscrit aussi une opération de vente sur l'item, ce qui alimente
+// la plus-value réalisée.
+import { Router } from 'express'
+import { pool } from './db.js'
+import { authMiddleware } from './auth.js'
+import { recomputeItem, StockInsuffisant } from './recompute.js'
+import { LIVRAISONS, LIVRAISONS_PAR_DEFAUT, COMMISSION, detailPrix } from './frais.js'
+import { calculerIndice, variationsProduit } from './indice.js'
+import { messageSysteme, offreValable } from './messagerie.js'
+import { photosValides, MAX_PHOTOS } from './photos.js'
+import { STRIPE_ACTIF, solderSessionAvantAnnulation } from './stripe.js'
+import { REPUTATION_SQL, plafondVendeur, nbAlertesNouvelles, VENTES_POUR_LEVER_PLAFOND, JOURS_CONFIRMATION, JOURS_ENVOI } from './confiance.js'
+
+// Échéance du vendeur sur une commande (voir echeancesVendeur) : confirmer une
+// commande payée, puis envoyer l'article au centre. null s'il n'a rien à faire.
+const JOUR_MS = 86400000
+function dateLimite(v) {
+  if (v.statut === 'en_attente' && v.paiement === 'bloque') {
+    return { action: 'confirmer', le: new Date(new Date(v.paiement_at || v.created_at).getTime() + JOURS_CONFIRMATION * JOUR_MS) }
+  }
+  if (v.statut === 'conclue' && v.etape === 'envoi_vendeur' && v.paiement === 'bloque') {
+    return { action: 'envoyer', le: new Date(new Date(v.etape_at).getTime() + JOURS_ENVOI * JOUR_MS) }
+  }
+  return null
+}
+const avecLimite = (v) => ({ ...v, date_limite: dateLimite(v) })
+
+export const marketRouter = Router()
+
+export async function ensureMarketTables() {
+  await pool.query(`
+    ALTER TABLE user_account ADD COLUMN IF NOT EXISTS is_vendeur boolean NOT NULL DEFAULT false;
+    ALTER TABLE user_account ADD COLUMN IF NOT EXISTS vendeur_depuis timestamptz;
+    ALTER TABLE user_account ADD COLUMN IF NOT EXISTS vendeur_bio text;
+    ALTER TABLE user_account ADD COLUMN IF NOT EXISTS vendeur_ville varchar(100);
+    ALTER TABLE user_account ADD COLUMN IF NOT EXISTS is_admin boolean NOT NULL DEFAULT false;
+
+    ALTER TABLE annonce ADD COLUMN IF NOT EXISTS item_id integer REFERENCES item(id) ON DELETE SET NULL;
+    ALTER TABLE annonce ADD COLUMN IF NOT EXISTS produit_key varchar(400);
+    ALTER TABLE annonce ADD COLUMN IF NOT EXISTS updated_at timestamptz DEFAULT now();
+    ALTER TABLE annonce ADD COLUMN IF NOT EXISTS langue varchar(20) NOT NULL DEFAULT 'Français';
+    ALTER TABLE annonce ADD COLUMN IF NOT EXISTS photos text[] NOT NULL DEFAULT '{}';
+    -- Règles de sécurité : chaque partie s'engage à filmer (date de l'engagement).
+    ALTER TABLE annonce ADD COLUMN IF NOT EXISTS engagement_video_at timestamptz;
+    CREATE TABLE IF NOT EXISTS vente (
+      id            serial PRIMARY KEY,
+      annonce_id    integer REFERENCES annonce(id) ON DELETE SET NULL,
+      vendeur_id    integer NOT NULL REFERENCES user_account(id) ON DELETE CASCADE,
+      acheteur_id   integer NOT NULL REFERENCES user_account(id) ON DELETE CASCADE,
+      produit_key   varchar(400) NOT NULL,
+      nom           varchar(255) NOT NULL,
+      categorie     varchar(50),
+      set_extension varchar(150),
+      numero_carte  varchar(20),
+      etat          varchar(50),
+      image_url     varchar(500),
+      prix          numeric(10,2) NOT NULL CHECK (prix > 0),
+      statut        varchar(20) NOT NULL DEFAULT 'en_attente'
+                    CHECK (statut IN ('en_attente', 'conclue', 'annulee')),
+      message       text,
+      created_at    timestamptz NOT NULL DEFAULT now(),
+      conclue_at    timestamptz
+    );
+    ALTER TABLE vente ADD COLUMN IF NOT EXISTS langue varchar(20) NOT NULL DEFAULT 'Français';
+    ALTER TABLE vente ADD COLUMN IF NOT EXISTS engagement_acheteur_at timestamptz;
+    ALTER TABLE vente ADD COLUMN IF NOT EXISTS engagement_vendeur_at timestamptz;
+    -- Circuit de vérification : vendeur → centre PokeStars (contrôle filmé) → acheteur.
+    ALTER TABLE vente ADD COLUMN IF NOT EXISTS etape varchar(30);
+    ALTER TABLE vente ADD COLUMN IF NOT EXISTS etape_at timestamptz;
+    ALTER TABLE vente ADD COLUMN IF NOT EXISTS suivi_vendeur varchar(80);
+    ALTER TABLE vente ADD COLUMN IF NOT EXISTS suivi_acheteur varchar(80);
+    ALTER TABLE vente ADD COLUMN IF NOT EXISTS verification_note text;
+    ALTER TABLE vente ADD COLUMN IF NOT EXISTS verifie_par integer REFERENCES user_account(id) ON DELETE SET NULL;
+    ALTER TABLE vente ADD COLUMN IF NOT EXISTS transaction_id integer;
+    ALTER TABLE annonce ADD COLUMN IF NOT EXISTS livraisons text[] NOT NULL
+      DEFAULT ARRAY['lettre_suivie', 'point_relais', 'colissimo'];
+    -- Ce que l'acheteur a payé en plus du prix de l'article. Le prix seul fait le cours.
+    ALTER TABLE vente ADD COLUMN IF NOT EXISTS mode_livraison varchar(30);
+    ALTER TABLE vente ADD COLUMN IF NOT EXISTS frais_port numeric(10,2) NOT NULL DEFAULT 0;
+    ALTER TABLE vente ADD COLUMN IF NOT EXISTS commission numeric(10,2) NOT NULL DEFAULT 0;
+    ALTER TABLE vente ADD COLUMN IF NOT EXISTS total numeric(10,2);
+    -- Adresse où le centre réexpédie l'article (jamais montrée au vendeur), et
+    -- dernière adresse de l'acheteur, proposée à son achat suivant.
+    ALTER TABLE vente ADD COLUMN IF NOT EXISTS adresse_livraison jsonb;
+    ALTER TABLE user_account ADD COLUMN IF NOT EXISTS adresse_livraison jsonb;
+    CREATE INDEX IF NOT EXISTS vente_produit_idx ON vente(produit_key, conclue_at) WHERE statut = 'conclue';
+    CREATE INDEX IF NOT EXISTS vente_vendeur_idx ON vente(vendeur_id);
+    CREATE INDEX IF NOT EXISTS vente_acheteur_idx ON vente(acheteur_id);
+  `)
+
+  // Annonces publiées avant l'introduction de la clé produit.
+  const { rows } = await pool.query('SELECT id, nom, categorie, set_extension, numero_carte FROM annonce WHERE produit_key IS NULL')
+  for (const a of rows) {
+    await pool.query('UPDATE annonce SET produit_key = $1 WHERE id = $2', [produitKey(a), a.id])
+  }
+  // Les anciennes annonces « closed » étaient marquées vendues à la main, sans acheteur.
+  await pool.query(`UPDATE annonce SET statut = 'retiree' WHERE statut = 'closed'`)
+  // Les admins sont listés dans .env (ADMIN_EMAILS=a@x.fr,b@y.fr) : la liste fait foi à chaque démarrage.
+  const admins = String(process.env.ADMIN_EMAILS || '').split(',').map((e) => e.trim().toLowerCase()).filter(Boolean)
+  await pool.query('UPDATE user_account SET is_admin = (lower(email) = ANY($1))', [admins])
+}
+
+// Réservé aux comptes admin (Ajouter, Référentiel IA, recherche d'images).
+export async function requireAdmin(req, res, next) {
+  const { rows } = await pool.query('SELECT is_admin FROM user_account WHERE id = $1', [req.user.id])
+  if (!rows[0]?.is_admin) return res.status(403).json({ error: 'Réservé aux administrateurs.' })
+  next()
+}
+
+// Deux annonces du même produit doivent tomber sur la même cote, quelle que
+// soit la casse ou l'accentuation saisie. L'état n'en fait pas partie : il
+// nuance le prix d'une vente, il ne crée pas un autre produit.
+function norm(s) {
+  return String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .toLowerCase().replace(/[^a-z0-9/]+/g, ' ').trim()
+}
+export function produitKey({ nom, categorie, set_extension, numero_carte }) {
+  return [norm(categorie), norm(nom), norm(set_extension), norm(numero_carte)].join('|')
+}
+
+// La Bourse ne cote que des cartes françaises : une version anglaise ou japonaise
+// n'a ni le même public ni le même prix. Les autres langues restent en vente
+// sur la marketplace, mais leurs ventes ne font pas le cours.
+export const LANGUES = ['Français', 'Anglais', 'Japonais', 'Allemand', 'Italien', 'Espagnol', 'Coréen', 'Chinois']
+export const LANGUE_COTEE = 'Français'
+
+async function requireVendeur(req, res, next) {
+  const { rows } = await pool.query('SELECT is_vendeur FROM user_account WHERE id = $1', [req.user.id])
+  if (!rows[0]?.is_vendeur) return res.status(403).json({ error: 'Active ton profil vendeur pour publier une annonce.' })
+  next()
+}
+
+async function inTransaction(work) {
+  const db = await pool.connect()
+  try {
+    await db.query('BEGIN')
+    const out = await work(db)
+    await db.query('COMMIT')
+    return out
+  } catch (err) {
+    await db.query('ROLLBACK')
+    throw err
+  } finally {
+    db.release()
+  }
+}
+
+// ─── Adresse de livraison de l'acheteur ──────────────────────────────────────
+// Le vendeur envoie au centre de vérification, qui réexpédie à l'acheteur :
+// seuls l'acheteur et le centre (admins) voient l'adresse. Livraison en France
+// métropolitaine et Monaco, comme les modes proposés.
+const champ = (x, max) => String(x ?? '').replace(/\s+/g, ' ').trim().slice(0, max)
+export function adresseValide(brute) {
+  const a = {
+    nom: champ(brute?.nom, 100),
+    ligne1: champ(brute?.ligne1, 150),
+    ligne2: champ(brute?.ligne2, 150),
+    code_postal: champ(brute?.code_postal, 10).replace(/\s/g, ''),
+    ville: champ(brute?.ville, 100),
+    telephone: champ(brute?.telephone, 20),
+    relais: champ(brute?.relais, 150),
+  }
+  if (a.nom.length < 3) return { erreur: 'Indique le nom et le prénom du destinataire.' }
+  if (a.ligne1.length < 5) return { erreur: "Indique l'adresse de livraison (numéro et rue)." }
+  if (!/^(0[1-9]|[1-8]\d|9[0-5]|98)\d{3}$/.test(a.code_postal)) return { erreur: 'Code postal invalide : livraison en France métropolitaine ou à Monaco.' }
+  if (a.ville.length < 2) return { erreur: 'Indique la ville.' }
+  // Le téléphone sert au transporteur (avis de passage, point relais).
+  if (!/^(\+33|0)[1-9](\d{2}){4}$/.test(a.telephone.replace(/[\s.-]/g, ''))) return { erreur: 'Indique un numéro de téléphone français pour le transporteur.' }
+  return { adresse: { ...a, pays: 'France' } }
+}
+// Ce qu'un vendeur reçoit d'une de ses ventes : tout sauf l'adresse de l'acheteur.
+export const sansAdresse = (v) => (v ? (({ adresse_livraison, ...reste }) => reste)(v) : v)
+
+// Dernière adresse saisie, pour préremplir le formulaire d'achat.
+marketRouter.get('/api/adresse-livraison', authMiddleware, async (req, res) => {
+  const { rows: [u] } = await pool.query('SELECT adresse_livraison FROM user_account WHERE id = $1', [req.user.id])
+  res.json(u?.adresse_livraison || null)
+})
+
+class HttpError extends Error {
+  constructor(status, message) { super(message); this.status = status }
+}
+
+function fail(res, err, fallback) {
+  if (err instanceof HttpError) return res.status(err.status).json({ error: err.message })
+  if (err instanceof StockInsuffisant) {
+    return res.status(400).json({ error: 'Ta collection ne contient plus assez d\'exemplaires de cet article pour confirmer la vente.' })
+  }
+  console.error(err)
+  res.status(500).json({ error: fallback })
+}
+
+// Barème affiché par le site (le serveur recalcule toujours lui-même).
+marketRouter.get('/api/frais', (req, res) => res.json({ livraisons: LIVRAISONS, commission: COMMISSION }))
+
+// ─── Profil vendeur ──────────────────────────────────────────────────────────
+
+marketRouter.get('/api/vendeur/me', authMiddleware, async (req, res) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT u.id, u.pseudo, u.email, u.is_vendeur, u.is_admin, u.vendeur_depuis, u.vendeur_bio, u.vendeur_ville,
+              COALESCE(s.nb_ventes, 0)::int AS nb_ventes, COALESCE(s.chiffre, 0) AS chiffre,
+              (SELECT count(*)::int FROM annonce WHERE user_id = u.id AND statut = 'active') AS nb_actives,
+              (SELECT count(*)::int FROM vente WHERE vendeur_id = u.id AND statut = 'en_attente') AS nb_en_attente,
+              (SELECT COALESCE(sum(prix), 0) FROM vente WHERE vendeur_id = u.id AND paiement = 'libere') AS solde_verse,
+              (SELECT COALESCE(sum(prix), 0) FROM vente WHERE vendeur_id = u.id AND statut = 'conclue' AND paiement = 'bloque') AS solde_bloque,
+              ${REPUTATION_SQL('u.id')}
+       FROM user_account u
+       LEFT JOIN (SELECT vendeur_id, count(*) AS nb_ventes, sum(prix) AS chiffre
+                  FROM vente WHERE statut = 'conclue' GROUP BY vendeur_id) s ON s.vendeur_id = u.id
+       WHERE u.id = $1`,
+      [req.user.id]
+    )
+    if (!rows[0]) return res.status(404).json({ error: 'Compte introuvable.' })
+    const [plafond, nb_alertes] = await Promise.all([plafondVendeur(req.user.id), nbAlertesNouvelles(req.user.id)])
+    res.json({ ...rows[0], plafond, ventes_pour_lever_plafond: VENTES_POUR_LEVER_PLAFOND, nb_alertes })
+  } catch (err) { fail(res, err, 'Impossible de charger ton profil vendeur.') }
+})
+
+marketRouter.post('/api/vendeur/activer', authMiddleware, async (req, res) => {
+  const { pseudo, bio, ville, charte } = req.body
+  if (!charte) return res.status(400).json({ error: 'Accepte la charte du vendeur pour continuer.' })
+  if (!pseudo || String(pseudo).trim().length < 3) {
+    return res.status(400).json({ error: 'Choisis un pseudo d\'au moins 3 caractères : il sera affiché sur tes annonces.' })
+  }
+  try {
+    const { rows } = await pool.query(
+      `UPDATE user_account
+       SET is_vendeur = true, vendeur_depuis = COALESCE(vendeur_depuis, now()),
+           pseudo = $2, vendeur_bio = $3, vendeur_ville = $4
+       WHERE id = $1
+       RETURNING id, pseudo, is_vendeur, vendeur_depuis, vendeur_bio, vendeur_ville`,
+      [req.user.id, String(pseudo).trim().slice(0, 50), bio || null, ville || null]
+    )
+    res.json(rows[0])
+  } catch (err) { fail(res, err, 'Impossible d\'activer ton profil vendeur.') }
+})
+
+marketRouter.get('/api/vendeurs/:id', async (req, res) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT u.id, u.pseudo, u.vendeur_depuis, u.vendeur_bio, u.vendeur_ville,
+              (SELECT count(*)::int FROM vente WHERE vendeur_id = u.id AND statut = 'conclue') AS nb_ventes,
+              ${REPUTATION_SQL('u.id')}
+       FROM user_account u WHERE u.id = $1 AND u.is_vendeur`,
+      [req.params.id]
+    )
+    if (!rows[0]) return res.status(404).json({ error: 'Vendeur introuvable.' })
+    const annonces = await pool.query(
+      `SELECT * FROM annonce WHERE user_id = $1 AND statut = 'active' ORDER BY created_at DESC`, [req.params.id]
+    )
+    res.json({ ...rows[0], annonces: annonces.rows })
+  } catch (err) { fail(res, err, 'Impossible de charger ce vendeur.') }
+})
+
+// ─── Annonces ────────────────────────────────────────────────────────────────
+
+const ANNONCE_SELECT = `
+  SELECT a.*, u.pseudo, u.vendeur_ville,
+         (SELECT count(*)::int FROM vente v WHERE v.vendeur_id = a.user_id AND v.statut = 'conclue') AS vendeur_nb_ventes,
+         c.dernier AS cours_dernier, c.moyenne AS cours_moyen, c.nb AS cours_nb,
+         (SELECT count(*)::int FROM favori f WHERE f.annonce_id = a.id) AS nb_favoris,
+         (SELECT round(avg(note)::numeric, 1) FROM avis WHERE cible_id = a.user_id) AS vendeur_note,
+         (SELECT count(*)::int FROM avis WHERE cible_id = a.user_id) AS vendeur_nb_avis
+  FROM annonce a
+  JOIN user_account u ON u.id = a.user_id
+  LEFT JOIN LATERAL (
+    SELECT (array_agg(prix ORDER BY conclue_at DESC))[1] AS dernier, avg(prix) AS moyenne, count(*)::int AS nb
+    FROM vente WHERE produit_key = a.produit_key AND statut = 'conclue' AND langue = a.langue
+  ) c ON true`
+
+marketRouter.get('/api/annonces', async (req, res) => {
+  try {
+    const { rows } = await pool.query(`${ANNONCE_SELECT} WHERE a.statut = 'active' ORDER BY a.created_at DESC`)
+    res.json(rows)
+  } catch (err) { fail(res, err, 'Impossible de récupérer les annonces.') }
+})
+
+marketRouter.get('/api/annonces/mes', authMiddleware, async (req, res) => {
+  try {
+    const { rows } = await pool.query(`${ANNONCE_SELECT} WHERE a.user_id = $1 ORDER BY a.created_at DESC`, [req.user.id])
+    res.json(rows)
+  } catch (err) { fail(res, err, 'Impossible de récupérer tes annonces.') }
+})
+
+// Mes likes : les annonces aimées, les plus récentes d'abord (y compris celles
+// vendues ou réservées entre-temps, pour que le membre voie ce qu'elles sont devenues).
+marketRouter.get('/api/favoris/annonces', authMiddleware, async (req, res) => {
+  try {
+    const { rows } = await pool.query(
+      `${ANNONCE_SELECT} JOIN favori f ON f.annonce_id = a.id AND f.user_id = $1
+       WHERE a.statut <> 'supprimee' ORDER BY (a.statut = 'active') DESC, f.created_at DESC`, [req.user.id])
+    res.json(rows)
+  } catch (err) { fail(res, err, 'Impossible de charger tes likes.') }
+})
+
+// Ventes conclues du même produit (toutes langues), visibles de tous pour se
+// faire une idée du prix. Anonymes : ni acheteur ni vendeur.
+marketRouter.get('/api/annonces/:id/ventes-conclues', async (req, res) => {
+  if (!/^\d+$/.test(req.params.id)) return res.status(404).json({ error: 'Annonce introuvable.' })
+  try {
+    const { rows: [a] } = await pool.query('SELECT produit_key FROM annonce WHERE id = $1', [req.params.id])
+    if (!a) throw new HttpError(404, "Cette annonce n'existe plus.")
+    const { rows } = await pool.query(
+      `SELECT id, prix, etat, langue, conclue_at FROM vente
+       WHERE produit_key = $1 AND statut = 'conclue' AND conclue_at IS NOT NULL
+       ORDER BY conclue_at DESC LIMIT 100`, [a.produit_key])
+    res.json(rows.map((v) => ({ ...v, prix: Number(v.prix) })))
+  } catch (err) { fail(res, err, 'Impossible de charger les ventes conclues.') }
+})
+
+// Page de détail : l'annonce, son vendeur, le cours du produit à la Bourse,
+// les autres annonces du vendeur et des annonces similaires.
+marketRouter.get('/api/annonces/:id', async (req, res, next) => {
+  if (!/^\d+$/.test(req.params.id)) return next()
+  try {
+    const { rows: [a] } = await pool.query(`${ANNONCE_SELECT} WHERE a.id = $1`, [req.params.id])
+    if (!a) throw new HttpError(404, 'Cette annonce n\'existe plus.')
+    const [vendeur, autres, similaires, cours] = await Promise.all([
+      pool.query(
+        `SELECT u.id, u.pseudo, u.vendeur_ville, u.vendeur_bio, u.vendeur_depuis, u.created_at,
+                (SELECT count(*)::int FROM vente WHERE vendeur_id = u.id AND statut = 'conclue') AS nb_ventes,
+                (SELECT count(*)::int FROM annonce WHERE user_id = u.id AND statut = 'active') AS nb_annonces,
+                ${REPUTATION_SQL('u.id')}
+         FROM user_account u WHERE u.id = $1`, [a.user_id]),
+      pool.query(`${ANNONCE_SELECT} WHERE a.user_id = $1 AND a.id <> $2 AND a.statut = 'active' ORDER BY a.created_at DESC LIMIT 8`, [a.user_id, a.id]),
+      pool.query(
+        `${ANNONCE_SELECT} WHERE a.id <> $1 AND a.user_id <> $2 AND a.statut = 'active'
+           AND (a.produit_key = $3 OR a.categorie IS NOT DISTINCT FROM $4)
+         ORDER BY (a.produit_key = $3) DESC, a.created_at DESC LIMIT 8`, [a.id, a.user_id, a.produit_key, a.categorie]),
+      pool.query(
+        `SELECT prix, conclue_at FROM vente
+         WHERE produit_key = $1 AND statut = 'conclue' AND langue = $2 ORDER BY conclue_at ASC`, [a.produit_key, a.langue]),
+    ])
+    const ventes = cours.rows.map((v) => Number(v.prix))
+    res.json({
+      ...a,
+      vendeur: vendeur.rows[0],
+      autres: autres.rows,
+      similaires: similaires.rows,
+      cours: ventes.length ? {
+        dernier: ventes.at(-1),
+        moyenne: ventes.reduce((x, y) => x + y, 0) / ventes.length,
+        nb: ventes.length,
+        historique: ventes.slice(-20),
+      } : null,
+    })
+  } catch (err) { fail(res, err, 'Impossible de charger cette annonce.') }
+})
+
+marketRouter.post('/api/annonces', authMiddleware, requireVendeur, async (req, res) => {
+  let { nom, categorie, etat, set_extension, numero_carte, prix, description, image_url, item_id, langue, livraisons } = req.body
+  const photos = photosValides(req.body.photos)
+  langue = langue || LANGUE_COTEE
+  livraisons = Array.isArray(livraisons) ? [...new Set(livraisons)] : LIVRAISONS_PAR_DEFAUT
+  prix = Number(prix)
+  try {
+    if (item_id) {
+      // Une annonce issue de la collection reprend l'identité de l'item : c'est
+      // ce qui permet de relier sa vente à la bonne ligne de stock.
+      const { rows } = await pool.query(
+        'SELECT * FROM item WHERE id = $1 AND user_id = $2 AND quantite > 0', [item_id, req.user.id]
+      )
+      const item = rows[0]
+      if (!item) throw new HttpError(400, 'Cet article n\'est plus dans ta collection.')
+      const dejaEnVente = await pool.query(
+        `SELECT count(*)::int AS n FROM annonce WHERE item_id = $1 AND statut IN ('active', 'reservee')`, [item.id]
+      )
+      if (dejaEnVente.rows[0].n >= Number(item.quantite)) {
+        throw new HttpError(400, 'Tous tes exemplaires de cet article sont déjà en vente.')
+      }
+      nom = item.nom
+      set_extension = item.set_extension
+      numero_carte = item.numero_carte
+      categorie = categorie || (item.type === 'carte' ? 'Carte' : null)
+      etat = etat || item.etat
+      image_url = image_url || item.image
+    }
+    if (!nom) throw new HttpError(400, 'Indique le nom de l\'article.')
+    if (!(prix > 0)) throw new HttpError(400, 'Indique un prix supérieur à 0 €.')
+    await verifierPlafond(req.user.id, prix)
+    if (req.body.engagement_video !== true) throw new HttpError(400, 'Engage-toi à filmer l\'emballage et l\'envoi de tes ventes (règles de sécurité).')
+    if (!photos) throw new HttpError(400, `Photos invalides : ${MAX_PHOTOS} au maximum, envoyées depuis le formulaire.`)
+    if (!LANGUES.includes(langue)) throw new HttpError(400, 'Langue de carte inconnue.')
+    if (!livraisons.length || livraisons.some((l) => !LIVRAISONS.some((x) => x.id === l))) {
+      throw new HttpError(400, 'Choisis au moins un mode de livraison.')
+    }
+
+    const { rows } = await pool.query(
+      `INSERT INTO annonce (user_id, item_id, nom, categorie, etat, set_extension, numero_carte, prix, description, image_url, produit_key, langue, livraisons, photos, engagement_video_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14, now()) RETURNING *`,
+      [req.user.id, item_id || null, nom, categorie || null, etat || null, set_extension || null,
+       numero_carte || null, prix, description || null, image_url || null,
+       produitKey({ nom, categorie, set_extension, numero_carte }), langue, livraisons, photos]
+    )
+    res.status(201).json(rows[0])
+  } catch (err) { fail(res, err, 'Impossible de publier l\'annonce.') }
+})
+
+async function verifierPlafond(userId, prix) {
+  const plafond = await plafondVendeur(userId)
+  if (plafond && prix > plafond) {
+    throw new HttpError(400, `Tant que tu n'as pas ${VENTES_POUR_LEVER_PLAFOND} ventes finalisées, tes annonces sont limitées à ${plafond} €. `
+      + 'Ce plafond protège les acheteurs et se lève tout seul.')
+  }
+}
+
+// Le vendeur peut retirer ou remettre en vente une annonce, ou en changer le prix.
+// Les statuts réservée et vendue ne s'atteignent que par une commande.
+marketRouter.patch('/api/annonces/:id', authMiddleware, async (req, res) => {
+  const { statut, prix } = req.body
+  const photos = req.body.photos === undefined ? undefined : photosValides(req.body.photos)
+  try {
+    const { rows } = await pool.query('SELECT * FROM annonce WHERE id = $1 AND user_id = $2', [req.params.id, req.user.id])
+    const a = rows[0]
+    if (!a) throw new HttpError(404, 'Annonce introuvable.')
+    if (a.statut === 'reservee' || a.statut === 'vendue') {
+      throw new HttpError(409, 'Cette annonce a une commande : réponds-y depuis l\'onglet Mes ventes.')
+    }
+    if (photos === null) throw new HttpError(400, `Photos invalides : ${MAX_PHOTOS} au maximum, envoyées depuis le formulaire.`)
+    const next = { statut: a.statut, prix: a.prix, photos: photos ?? a.photos }
+    if (statut !== undefined) {
+      if (!['active', 'retiree'].includes(statut)) throw new HttpError(400, 'Statut inconnu.')
+      next.statut = statut
+    }
+    if (prix !== undefined) {
+      if (!(Number(prix) > 0)) throw new HttpError(400, 'Indique un prix supérieur à 0 €.')
+      await verifierPlafond(req.user.id, Number(prix))
+      next.prix = Number(prix)
+    }
+    const upd = await pool.query(
+      'UPDATE annonce SET statut = $1, prix = $2, photos = $3, updated_at = now() WHERE id = $4 RETURNING *',
+      [next.statut, next.prix, next.photos, a.id]
+    )
+    res.json(upd.rows[0])
+  } catch (err) { fail(res, err, 'Impossible de modifier l\'annonce.') }
+})
+
+marketRouter.delete('/api/annonces/:id', authMiddleware, async (req, res) => {
+  try {
+    const { rows } = await pool.query(
+      `DELETE FROM annonce WHERE id = $1 AND user_id = $2 AND statut <> 'reservee' RETURNING id`,
+      [req.params.id, req.user.id]
+    )
+    if (!rows[0]) throw new HttpError(404, 'Annonce introuvable, ou une commande est en cours dessus.')
+    res.json({ ok: true })
+  } catch (err) { fail(res, err, 'Impossible de supprimer l\'annonce.') }
+})
+
+// ─── Commandes ───────────────────────────────────────────────────────────────
+
+marketRouter.post('/api/annonces/:id/acheter', authMiddleware, async (req, res) => {
+  try {
+    const vente = await inTransaction(async (db) => {
+      // FOR UPDATE : deux acheteurs simultanés ne peuvent pas réserver la même annonce.
+      const { rows } = await db.query('SELECT * FROM annonce WHERE id = $1 FOR UPDATE', [req.params.id])
+      const a = rows[0]
+      if (!a) throw new HttpError(404, 'Annonce introuvable.')
+      if (a.user_id === req.user.id) throw new HttpError(400, 'Tu ne peux pas acheter ta propre annonce.')
+      if (a.statut !== 'active') throw new HttpError(409, 'Un autre membre vient de réserver cet article.')
+      if (req.body?.engagement_video !== true) throw new HttpError(400, 'Engage-toi à filmer l\'ouverture du colis (règles de sécurité).')
+      const mode = req.body?.livraison
+      if (!mode || !(a.livraisons || []).includes(mode)) throw new HttpError(400, 'Choisis un mode de livraison proposé par le vendeur.')
+      // Envoi par le centre : il faut savoir où expédier. En main propre, rien à demander.
+      let adresse = null
+      if (mode !== 'main_propre') {
+        const r = adresseValide(req.body?.adresse)
+        if (r.erreur) throw new HttpError(400, r.erreur)
+        adresse = r.adresse
+        await db.query('UPDATE user_account SET adresse_livraison = $1 WHERE id = $2', [adresse, req.user.id])
+      }
+      // Prix convenu par une offre acceptée, sinon prix affiché.
+      let prix = Number(a.prix)
+      if (req.body?.offre_id) {
+        const o = await offreValable(db, req.body.offre_id, a.id, req.user.id)
+        if (!o) throw new HttpError(409, 'Cette offre n\'est plus valable : fais une nouvelle offre au vendeur.')
+        prix = Number(o.montant)
+        await db.query(`UPDATE offre SET statut = 'utilisee' WHERE id = $1`, [o.id])
+      }
+      const frais = detailPrix(prix, mode)
+      await db.query(`UPDATE annonce SET statut = 'reservee', updated_at = now() WHERE id = $1`, [a.id])
+      const ins = await db.query(
+        `INSERT INTO vente (annonce_id, vendeur_id, acheteur_id, produit_key, nom, categorie, set_extension,
+                            numero_carte, etat, image_url, prix, message, langue, mode_livraison, frais_port, commission, total, engagement_acheteur_at, paiement,
+                            adresse_livraison)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17, now(), $18, $19) RETURNING *`,
+        [a.id, a.user_id, req.user.id, a.produit_key, a.nom, a.categorie, a.set_extension,
+         a.numero_carte, a.etat, a.image_url, prix, req.body?.message || null, a.langue,
+         mode, frais.livraison, frais.commission, frais.total,
+         // Avec Stripe, la commande attend le paiement de l'acheteur ; sinon le séquestre est simulé.
+         STRIPE_ACTIF ? 'a_payer' : 'bloque', adresse]
+      )
+      await messageSysteme(db, a.id, req.user.id,
+        `Commande passée à ${prix.toFixed(2).replace('.', ',')} €. Le vendeur doit la confirmer depuis son espace vendeur. `
+        + 'Règles de sécurité : le vendeur filme l\'emballage et l\'envoi, l\'acheteur filme l\'ouverture du colis en une seule prise.')
+      return ins.rows[0]
+    })
+    res.status(201).json(vente)
+  } catch (err) { fail(res, err, 'Impossible de passer la commande.') }
+})
+
+const VENTE_SELECT = `
+  SELECT v.*, a.item_id,
+         ve.pseudo AS vendeur_pseudo, ac.pseudo AS acheteur_pseudo, ac.email AS acheteur_email,
+         to_jsonb(l.*) - 'ouvert_par' - 'decide_par' AS litige,
+         av.note AS avis_note, av.commentaire AS avis_commentaire
+  FROM vente v
+  LEFT JOIN litige l ON l.vente_id = v.id
+  LEFT JOIN avis av ON av.vente_id = v.id
+  LEFT JOIN annonce a ON a.id = v.annonce_id
+  JOIN user_account ve ON ve.id = v.vendeur_id
+  JOIN user_account ac ON ac.id = v.acheteur_id`
+
+marketRouter.get('/api/ventes/mes', authMiddleware, async (req, res) => {
+  try {
+    const [ventes, achats] = await Promise.all([
+      pool.query(`${VENTE_SELECT} WHERE v.vendeur_id = $1 ORDER BY v.created_at DESC`, [req.user.id]),
+      pool.query(`${VENTE_SELECT} WHERE v.acheteur_id = $1 ORDER BY v.created_at DESC`, [req.user.id]),
+    ])
+    // L'email de l'acheteur sert au vendeur pour organiser l'envoi ; l'acheteur n'a pas besoin du sien.
+    res.json({ ventes: ventes.rows.map((v) => avecLimite(sansAdresse(v))), achats: achats.rows.map(({ acheteur_email, ...v }) => avecLimite(v)), adresse_verification: ADRESSE_VERIFICATION })
+  } catch (err) { fail(res, err, 'Impossible de charger tes ventes.') }
+})
+
+marketRouter.post('/api/ventes/:id/confirmer', authMiddleware, async (req, res) => {
+  try {
+    const vente = await inTransaction(async (db) => {
+      const { rows } = await db.query(
+        `SELECT v.*, a.item_id FROM vente v LEFT JOIN annonce a ON a.id = v.annonce_id
+         WHERE v.id = $1 AND v.vendeur_id = $2 FOR UPDATE OF v`,
+        [req.params.id, req.user.id]
+      )
+      const v = rows[0]
+      if (!v) throw new HttpError(404, 'Commande introuvable.')
+      if (v.statut !== 'en_attente') throw new HttpError(409, 'Cette commande a déjà été traitée.')
+      if (v.paiement === 'a_payer') throw new HttpError(409, 'L\'acheteur n\'a pas encore payé : tu pourras confirmer dès que son paiement sera reçu.')
+      if (req.body?.engagement_video !== true) throw new HttpError(400, 'Engage-toi à filmer l\'emballage de cet article (règles de sécurité).')
+
+      const upd = await db.query(
+        `UPDATE vente SET statut = 'conclue', conclue_at = now(), engagement_vendeur_at = now(),
+                etape = CASE WHEN mode_livraison = 'main_propre' THEN NULL ELSE 'envoi_vendeur' END, etape_at = now()
+         WHERE id = $1 RETURNING *`, [v.id]
+      )
+      if (v.annonce_id) {
+        await db.query(`UPDATE annonce SET statut = 'vendue', updated_at = now() WHERE id = $1`, [v.annonce_id])
+        await messageSysteme(db, v.annonce_id, v.acheteur_id,
+          v.mode_livraison === 'main_propre'
+            ? 'Vente confirmée : convenez ici d\'un lieu et d\'une heure, et vérifiez l\'article ensemble sur place.'
+            : 'Vente confirmée. Le vendeur envoie l\'article au centre de vérification PokeStars, où un expert contrôle '
+              + 'son authenticité et son état, sous caméra. S\'il est conforme, PokeStars te l\'expédie et tu reçois le numéro de suivi ici.')
+      }
+      if (v.item_id) {
+        // Vente inscrite dans le journal de l'item : stock et plus-value réalisée suivent.
+        const { rows: [tr] } = await db.query(
+          `INSERT INTO transaction (item_id, sens, quantite, prix_unitaire) VALUES ($1, 'vente', 1, $2) RETURNING id`,
+          [v.item_id, v.prix]
+        )
+        await db.query('UPDATE vente SET transaction_id = $1 WHERE id = $2', [tr.id, v.id])
+        await recomputeItem(v.item_id, db)
+      }
+      return upd.rows[0]
+    })
+    res.json(sansAdresse(vente))
+  } catch (err) { fail(res, err, 'Impossible de confirmer la vente.') }
+})
+
+// Le vendeur refuse, ou l'acheteur se rétracte : l'annonce revient en vente.
+marketRouter.post('/api/ventes/:id/annuler', authMiddleware, async (req, res) => {
+  try {
+    const vente = await inTransaction(async (db) => {
+      const { rows } = await db.query(
+        `SELECT * FROM vente WHERE id = $1 AND (vendeur_id = $2 OR acheteur_id = $2) FOR UPDATE`,
+        [req.params.id, req.user.id]
+      )
+      const v = rows[0]
+      if (!v) throw new HttpError(404, 'Commande introuvable.')
+      if (v.statut !== 'en_attente') throw new HttpError(409, 'Cette commande a déjà été traitée.')
+      // Commande pas encore payée : rien à rembourser (et la page de paiement Stripe est fermée).
+      const solde = await solderSessionAvantAnnulation(v)
+      const upd = await db.query(
+        `UPDATE vente SET statut = 'annulee', paiement = $2, paiement_at = now(),
+                stripe_payment_intent = COALESCE($3, stripe_payment_intent), stripe_charge = COALESCE($4, stripe_charge)
+         WHERE id = $1 RETURNING *`, [v.id, solde.paiement, solde.pi || null, solde.charge || null])
+      if (v.annonce_id) await messageSysteme(db, v.annonce_id, v.acheteur_id, 'Commande annulée : l\'article est de nouveau en vente.')
+      if (v.annonce_id) {
+        await db.query(
+          `UPDATE annonce SET statut = 'active', updated_at = now() WHERE id = $1 AND statut = 'reservee'`, [v.annonce_id]
+        )
+      }
+      return upd.rows[0]
+    })
+    res.json(vente.acheteur_id === req.user.id ? vente : sansAdresse(vente))
+  } catch (err) { fail(res, err, 'Impossible d\'annuler la commande.') }
+})
+
+// ─── Vérification par PokeStars ──────────────────────────────────────────────
+// Toute vente expédiée passe par le centre de vérification :
+//   envoi_vendeur ─(le vendeur saisit son numéro de suivi)─▶ vers_centre
+//   ─(colis reçu, ouvert sous caméra)─▶ recu ─(contrôle)─▶ verifie ou refuse
+//   verifie ─(réexpédition, numéro de suivi)─▶ expedie ─(l'acheteur confirme)─▶ livre
+// Un article refusé (contrefaçon, état non conforme) annule la vente : elle sort
+// de la Bourse, l'acheteur est remboursé et l'article est renvoyé au vendeur.
+
+export const ETAPES = ['envoi_vendeur', 'vers_centre', 'recu', 'verifie', 'refuse', 'expedie', 'livre']
+const SUIVANTES = { vers_centre: ['recu'], recu: ['verifie', 'refuse'], verifie: ['expedie'], expedie: ['livre'] }
+export const ADRESSE_VERIFICATION = process.env.ADRESSE_VERIFICATION || ''
+const numeroSuivi = (x) => String(x || '').trim().toUpperCase().replace(/\s+/g, '')
+const suiviValide = (x) => /^[A-Z0-9-]{8,40}$/.test(x)
+
+// Le vendeur a déposé le colis : il donne son numéro de suivi vers le centre.
+marketRouter.post('/api/ventes/:id/expedier', authMiddleware, async (req, res) => {
+  try {
+    const suivi = numeroSuivi(req.body?.suivi)
+    if (!suiviValide(suivi)) throw new HttpError(400, 'Indique le numéro de suivi du colis (8 caractères au moins).')
+    const vente = await inTransaction(async (db) => {
+      const { rows: [v] } = await db.query('SELECT * FROM vente WHERE id = $1 AND vendeur_id = $2 FOR UPDATE', [req.params.id, req.user.id])
+      if (!v) throw new HttpError(404, 'Commande introuvable.')
+      if (v.etape !== 'envoi_vendeur') throw new HttpError(409, 'Ce colis a déjà été déclaré.')
+      // Obligation de filmer : pas d'envoi déclaré sans la vidéo de l'emballage.
+      if (!v.video_emballage) throw new HttpError(409, "Filme l'emballage du colis et envoie la vidéo avant de déclarer l'envoi.")
+      const { rows: [u] } = await db.query(
+        `UPDATE vente SET etape = 'vers_centre', etape_at = now(), suivi_vendeur = $1 WHERE id = $2 RETURNING *`, [suivi, v.id])
+      if (v.annonce_id) await messageSysteme(db, v.annonce_id, v.acheteur_id, 'Le vendeur a expédié l\'article au centre de vérification PokeStars.')
+      return u
+    })
+    res.json(sansAdresse(vente))
+  } catch (err) { fail(res, err, 'Impossible d\'enregistrer l\'envoi.') }
+})
+
+// L'acheteur confirme la réception (après avoir filmé l'ouverture).
+marketRouter.post('/api/ventes/:id/recu', authMiddleware, async (req, res) => {
+  try {
+    // Obligation de filmer : un colis expédié se confirme avec la vidéo de son ouverture.
+    const { rows: [avant] } = await pool.query('SELECT etape, video_ouverture FROM vente WHERE id = $1 AND acheteur_id = $2', [req.params.id, req.user.id])
+    if (avant?.etape === 'expedie' && !avant.video_ouverture) throw new HttpError(409, "Envoie d'abord la vidéo de l'ouverture du colis.")
+    const { rows: [v] } = await pool.query(
+      `UPDATE vente SET etape = CASE WHEN etape = 'expedie' THEN 'livre' ELSE etape END, etape_at = now(),
+              paiement = 'libere', paiement_at = now()
+       WHERE id = $1 AND acheteur_id = $2 AND statut = 'conclue' AND paiement = 'bloque'
+         AND ((etape = 'expedie' AND video_ouverture IS NOT NULL) OR (etape IS NULL AND mode_livraison = 'main_propre'))
+         AND NOT EXISTS (SELECT 1 FROM litige l WHERE l.vente_id = vente.id AND l.statut = 'ouvert')
+       RETURNING *`,
+      [req.params.id, req.user.id])
+    if (!v) throw new HttpError(409, 'Cette commande n\'attend pas de confirmation de réception.')
+    if (v.annonce_id) await messageSysteme(pool, v.annonce_id, v.acheteur_id, 'Réception confirmée par l\'acheteur : le paiement a été versé au vendeur.')
+    res.json(v)
+  } catch (err) { fail(res, err, 'Impossible de confirmer la réception.') }
+})
+
+const VERIF_SELECT = `
+  SELECT v.*, ve.pseudo AS vendeur_pseudo, ac.pseudo AS acheteur_pseudo, a.photos, v2.pseudo AS verificateur
+  FROM vente v
+  LEFT JOIN annonce a ON a.id = v.annonce_id
+  JOIN user_account ve ON ve.id = v.vendeur_id
+  JOIN user_account ac ON ac.id = v.acheteur_id
+  LEFT JOIN user_account v2 ON v2.id = v.verifie_par`
+
+// File de travail du centre : colis attendus, à contrôler, à réexpédier.
+marketRouter.get('/api/admin/verifications', authMiddleware, requireAdmin, async (req, res) => {
+  try {
+    const { rows } = await pool.query(`${VERIF_SELECT} WHERE v.etape IS NOT NULL ORDER BY v.etape_at DESC NULLS LAST, v.id DESC LIMIT 200`)
+    res.json(rows)
+  } catch (err) { fail(res, err, 'Impossible de charger les vérifications.') }
+})
+
+// Avancer une vente d'une étape : réception, verdict (avec note), réexpédition.
+marketRouter.post('/api/admin/ventes/:id/etape', authMiddleware, requireAdmin, async (req, res) => {
+  const { etape } = req.body || {}
+  const note = String(req.body?.note || '').trim().slice(0, 1000)
+  try {
+    const vente = await inTransaction(async (db) => {
+      const { rows: [v] } = await db.query(
+        `SELECT v.*, a.item_id FROM vente v LEFT JOIN annonce a ON a.id = v.annonce_id WHERE v.id = $1 FOR UPDATE OF v`, [req.params.id])
+      if (!v) throw new HttpError(404, 'Vente introuvable.')
+      if (!(SUIVANTES[v.etape] || []).includes(etape)) throw new HttpError(409, 'Cette étape ne suit pas l\'étape actuelle.')
+      if (etape === 'refuse' && !note) throw new HttpError(400, 'Explique le refus (contrefaçon, état non conforme…).')
+      let suivi = null
+      if (etape === 'expedie') {
+        suivi = numeroSuivi(req.body?.suivi)
+        if (!suiviValide(suivi)) throw new HttpError(400, 'Indique le numéro de suivi vers l\'acheteur.')
+      }
+      const { rows: [u] } = await db.query(
+        `UPDATE vente SET etape = $1::varchar, etape_at = now(),
+                verification_note = CASE WHEN $1::varchar IN ('verifie', 'refuse') THEN NULLIF($2::text, '') ELSE verification_note END,
+                verifie_par = CASE WHEN $1::varchar IN ('verifie', 'refuse') THEN $3::integer ELSE verifie_par END,
+                suivi_acheteur = COALESCE($4::varchar, suivi_acheteur)
+         WHERE id = $5 RETURNING *`, [etape, note, req.user.id, suivi, v.id])
+
+      const dire = (texte) => (v.annonce_id ? messageSysteme(db, v.annonce_id, v.acheteur_id, texte) : null)
+      if (etape === 'recu') await dire('Colis reçu au centre de vérification. Il est ouvert et contrôlé sous caméra.')
+      if (etape === 'verifie') await dire(`Article vérifié par un expert PokeStars : authentique et conforme à l'annonce.${note ? ` Note : ${note}` : ''}`)
+      if (etape === 'expedie') await dire(`PokeStars t'a expédié l'article. Numéro de suivi : ${suivi}. Filme l'ouverture du colis en une seule prise.`)
+      if (etape === 'refuse') {
+        // La vente n'a pas lieu : hors de la Bourse, stock du vendeur rétabli.
+        await db.query(`UPDATE vente SET statut = 'annulee', paiement = 'rembourse', paiement_at = now() WHERE id = $1`, [v.id])
+        if (v.annonce_id) await db.query(`UPDATE annonce SET statut = 'retiree', updated_at = now() WHERE id = $1`, [v.annonce_id])
+        if (v.transaction_id && v.item_id) {
+          await db.query('DELETE FROM transaction WHERE id = $1', [v.transaction_id])
+          await recomputeItem(v.item_id, db)
+        }
+        await dire(`Article refusé par le centre de vérification : ${note}. La vente est annulée, tu es remboursé, et l'article est renvoyé au vendeur.`)
+      }
+      return u
+    })
+    res.json(vente)
+  } catch (err) { fail(res, err, 'Impossible de mettre à jour la vérification.') }
+})
+
+// ─── Bourse ──────────────────────────────────────────────────────────────────
+// Un produit est coté dès sa première vente conclue. Variation : dernier prix
+// comparé à la moyenne des ventes précédentes, ce qui reste lisible même pour
+// un produit peu échangé, là où une fenêtre de 24 h serait presque toujours vide.
+
+marketRouter.get('/api/bourse', async (req, res) => {
+  try {
+    const { rows: produits } = await pool.query(`
+      WITH v AS (
+        SELECT *, row_number() OVER (PARTITION BY produit_key ORDER BY conclue_at DESC, id DESC) AS rang
+        FROM vente WHERE statut = 'conclue' AND langue = '${LANGUE_COTEE}'
+      )
+      SELECT produit_key,
+             (array_agg(nom ORDER BY rang))[1] AS nom,
+             (array_agg(categorie ORDER BY rang))[1] AS categorie,
+             (array_agg(set_extension ORDER BY rang))[1] AS set_extension,
+             (array_agg(numero_carte ORDER BY rang))[1] AS numero_carte,
+             (array_agg(image_url ORDER BY rang) FILTER (WHERE image_url IS NOT NULL))[1] AS image_url,
+             max(prix) FILTER (WHERE rang = 1) AS dernier,
+             avg(prix) FILTER (WHERE rang > 1) AS moyenne_precedente,
+             avg(prix) AS moyenne,
+             min(prix) AS plus_bas, max(prix) AS plus_haut,
+             count(*)::int AS nb_ventes,
+             sum(prix) AS volume,
+             max(conclue_at) AS derniere_vente,
+             (array_agg(prix ORDER BY rang) FILTER (WHERE rang <= 20)) AS historique,
+             (SELECT min(prix) FROM annonce a WHERE a.produit_key = v.produit_key AND a.statut = 'active' AND a.langue = '${LANGUE_COTEE}') AS meilleure_offre,
+             (SELECT count(*)::int FROM annonce a WHERE a.produit_key = v.produit_key AND a.statut = 'active' AND a.langue = '${LANGUE_COTEE}') AS nb_offres
+      FROM v GROUP BY produit_key
+      ORDER BY max(conclue_at) DESC`)
+
+    for (const p of produits) {
+      p.historique = (p.historique || []).map(Number).reverse()
+      p.variation = p.moyenne_precedente ? (p.dernier - p.moyenne_precedente) / p.moyenne_precedente : null
+    }
+
+    const { rows: [stats] } = await pool.query(`
+      SELECT count(*)::int AS nb_ventes, COALESCE(sum(prix), 0) AS volume,
+             count(*) FILTER (WHERE conclue_at > now() - interval '7 days')::int AS nb_ventes_7j,
+             COALESCE(sum(prix) FILTER (WHERE conclue_at > now() - interval '7 days'), 0) AS volume_7j,
+             count(DISTINCT vendeur_id)::int AS nb_vendeurs
+      FROM vente WHERE statut = 'conclue' AND langue = '${LANGUE_COTEE}'`)
+
+    const { rows: recentes } = await pool.query(`
+      SELECT v.id, v.nom, v.prix, v.etat, v.produit_key, v.conclue_at, u.pseudo AS vendeur_pseudo
+      FROM vente v JOIN user_account u ON u.id = v.vendeur_id
+      WHERE v.statut = 'conclue' AND v.langue = '${LANGUE_COTEE}' ORDER BY v.conclue_at DESC LIMIT 15`)
+
+    const { rows: topVendeurs } = await pool.query(`
+      SELECT u.id, u.pseudo, count(*)::int AS nb_ventes, sum(v.prix) AS volume
+      FROM vente v JOIN user_account u ON u.id = v.vendeur_id
+      WHERE v.statut = 'conclue' AND v.langue = '${LANGUE_COTEE}'
+      GROUP BY u.id, u.pseudo ORDER BY sum(v.prix) DESC LIMIT 5`)
+
+    // PokéIndex et variations par période : calculés en JS sur l'historique complet.
+    const { rows: historique } = await pool.query(`
+      SELECT produit_key, prix, conclue_at FROM vente
+      WHERE statut = 'conclue' AND langue = '${LANGUE_COTEE}' ORDER BY conclue_at ASC, id ASC`)
+    const pokeindex = calculerIndice(historique)
+    const parProduit = new Map()
+    for (const v of historique) {
+      if (!parProduit.has(v.produit_key)) parProduit.set(v.produit_key, [])
+      parProduit.get(v.produit_key).push(v)
+    }
+    for (const p of produits) Object.assign(p, variationsProduit(parProduit.get(p.produit_key) || []))
+
+    // Sentiment : part des produits en hausse sur 7 jours (à défaut, depuis la vente précédente).
+    const sentiment = { hausses: 0, baisses: 0, stables: 0 }
+    for (const p of produits) {
+      const v = p.variation_7j ?? p.variation
+      if (v === null || v === undefined) continue
+      if (v > 0.005) sentiment.hausses++
+      else if (v < -0.005) sentiment.baisses++
+      else sentiment.stables++
+    }
+    const variationDe = new Map(produits.map((p) => [p.produit_key, p.variation]))
+    for (const r of recentes) r.variation = variationDe.get(r.produit_key) ?? null
+
+    res.json({ produits, stats, recentes, topVendeurs, pokeindex, sentiment })
+  } catch (err) { fail(res, err, 'Impossible de charger la Bourse.') }
+})
+
+marketRouter.get('/api/bourse/produit', async (req, res) => {
+  const key = String(req.query.key || '')
+  if (!key) return res.status(400).json({ error: 'Produit manquant.' })
+  try {
+    const [ventes, offres] = await Promise.all([
+      pool.query(
+        `SELECT v.id, v.nom, v.categorie, v.set_extension, v.numero_carte, v.etat, v.image_url, v.prix, v.conclue_at,
+                u.pseudo AS vendeur_pseudo
+         FROM vente v JOIN user_account u ON u.id = v.vendeur_id
+         WHERE v.produit_key = $1 AND v.statut = 'conclue' AND v.langue = '${LANGUE_COTEE}' ORDER BY v.conclue_at ASC, v.id ASC`, [key]),
+      pool.query(`${ANNONCE_SELECT} WHERE a.produit_key = $1 AND a.statut = 'active' AND a.langue = '${LANGUE_COTEE}' ORDER BY a.prix ASC`, [key]),
+    ])
+    if (!ventes.rows.length && !offres.rows.length) return res.status(404).json({ error: 'Produit introuvable.' })
+    res.json({ ventes: ventes.rows, offres: offres.rows })
+  } catch (err) { fail(res, err, 'Impossible de charger ce produit.') }
+})

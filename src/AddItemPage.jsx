@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
 import { API } from './api.js'
+import { PageHeader, Segmented, Empty, euro, Choix } from './ui.jsx'
+import { ArticleImage } from './market.jsx'
 
 export const ETAT_OPTIONS = ['Near Mint', 'Excellent', 'Bon état', 'Joué', 'Abîmé', 'Gradée']
 const GRADE_NOTES = ['10', '9.5', '9', '8.5', '8', '7', '6', '5 et moins']
@@ -13,14 +15,13 @@ const initialForm = {
 function Field({ label, optional, children }) {
   return (
     <label className="flex flex-col gap-1.5 font-semibold text-sm">
-      {label}
-      {optional && <span className="font-normal text-xs text-gray-400">{optional}</span>}
+      <span>{label}{optional && <span className="font-normal text-ink-soft"> {optional}</span>}</span>
       {children}
     </label>
   )
 }
 
-const inputCls = 'px-3 py-2.5 rounded-lg border-2 border-gray-300 text-base focus:border-poke-dark outline-none transition-colors'
+const inputCls = 'field'
 
 export default function AddItemPage({ token, user, onItemAdded, onLogin }) {
   const [form, setForm] = useState(initialForm)
@@ -81,45 +82,29 @@ export default function AddItemPage({ token, user, onItemAdded, onLogin }) {
 
   if (!user) {
     return (
-      <div className="text-center my-16">
-        <div className="text-5xl mb-4">🔒</div>
-        <p className="font-bold text-gray-700 text-lg mb-5">Connectez-vous pour ajouter un achat</p>
-        <button onClick={onLogin} className="px-6 py-2.5 rounded-full border-2 border-poke-dark bg-poke-yellow font-bold cursor-pointer hover:bg-yellow-300 transition-colors">
-          Se connecter
-        </button>
-      </div>
+      <Empty title="Connecte-toi pour ajouter un achat" action={<button onClick={onLogin} className="btn btn-primary">Se connecter</button>}>
+        Tes achats alimentent ta collection et le calcul de ta plus-value.
+      </Empty>
     )
   }
 
   return (
-    <div className="max-w-md mx-auto py-4 pb-10">
-      <h1 className="text-center text-3xl font-bold mb-6">Ajouter un achat</h1>
+    <div className="pb-16">
+      <PageHeader title="Ajouter un achat">Enregistre un produit scellé ou une carte achetée : son prix sert au calcul de ta plus-value.</PageHeader>
 
       {success && (
-        <div className="mb-4 px-4 py-3 rounded-xl bg-green-50 border-2 border-green-300 text-green-800 text-sm font-semibold text-center">
-          ✓ « {success} » ajouté à votre collection.
+        <div className="pop mb-5 px-4 py-3 rounded-2xl bg-[#e1f5ea] text-[#0f6b41] text-sm font-semibold">
+          « {success} » est ajouté à ta collection.
         </div>
       )}
 
-      <div className="flex gap-2 mb-5 justify-center">
-        {[
-          { id: 'scelle', label: 'Scellé' },
-          { id: 'carte', label: 'Carte' },
-        ].map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            onClick={() => setType(t.id)}
-            className={`px-5 py-2 rounded-full border-2 border-poke-dark font-semibold cursor-pointer transition-colors ${
-              form.type === t.id ? 'bg-poke-yellow' : 'bg-white hover:bg-gray-50'
-            }`}
-          >
-            {t.id === 'scelle' ? '📦 ' : '🃏 '}{t.label}
-          </button>
-        ))}
+      <div className="mb-5">
+        <Segmented label="Type d'article" value={form.type} onChange={setType}
+          options={[{ value: 'scelle', label: 'Produit scellé' }, { value: 'carte', label: 'Carte' }]} />
       </div>
 
-      <form className="flex flex-col gap-4 bg-white border-2 border-gray-200 rounded-2xl p-6 shadow-sm" onSubmit={handleSubmit}>
+      <div className="grid lg:grid-cols-[1fr_320px] gap-6 items-start">
+      <form className="panel p-6 flex flex-col gap-4 page-in" onSubmit={handleSubmit}>
         <Field label={form.type === 'carte' ? 'Nom de la carte' : "Nom de l'item"}>
           <input
             className={inputCls} type="text" name="nom" value={form.nom} onChange={handleChange} required
@@ -129,46 +114,46 @@ export default function AddItemPage({ token, user, onItemAdded, onLogin }) {
 
         {form.type === 'carte' && (
           <>
-            <Field label="Bloc" optional="(optionnel)">
-              <select className={inputCls} name="bloc" value={form.bloc} onChange={handleBlocChange}>
-                <option value="">— Sélectionner —</option>
+            <Field label="Bloc" optional="(facultatif)">
+              <Choix className={inputCls} name="bloc" value={form.bloc} onChange={handleBlocChange}>
+                <option value="">Choisir</option>
                 {blocs.map((b) => <option key={b} value={b}>{b}</option>)}
-              </select>
+              </Choix>
             </Field>
 
-            <Field label="Série" optional="(optionnel)">
-              <select className={inputCls} name="set_extension" value={form.set_extension} onChange={handleChange} disabled={!form.bloc}>
+            <Field label="Série" optional="(facultatif)">
+              <Choix className={inputCls} name="set_extension" value={form.set_extension} onChange={handleChange} disabled={!form.bloc}>
                 <option value="">{form.bloc ? '— Sélectionner —' : 'Choisissez d\'abord un bloc'}</option>
                 {extensionsForBloc.map((e) => (
                   <option key={e.id} value={e.nom}>{e.nom}{e.code ? ` (${e.code})` : ''}</option>
                 ))}
-              </select>
+              </Choix>
             </Field>
 
-            <Field label="Numéro de carte" optional="(optionnel)">
+            <Field label="Numéro de carte" optional="(facultatif)">
               <input className={inputCls} type="text" name="numero_carte" value={form.numero_carte} onChange={handleChange} placeholder="ex: 25/198" />
             </Field>
 
-            <Field label="État / Gradation" optional="(optionnel)">
-              <select className={inputCls} name="etat" value={form.etat} onChange={handleChange}>
-                <option value="">— Sélectionner —</option>
+            <Field label="État / Gradation" optional="(facultatif)">
+              <Choix className={inputCls} name="etat" value={form.etat} onChange={handleChange}>
+                <option value="">Choisir</option>
                 {ETAT_OPTIONS.map((o) => <option key={o} value={o}>{o}</option>)}
-              </select>
+              </Choix>
             </Field>
 
             {form.etat === 'Gradée' && (
               <>
-                <Field label="Société de gradation" optional="(optionnel)">
-                  <select className={inputCls} name="grading_company" value={form.grading_company} onChange={handleChange}>
-                    <option value="">— Sélectionner —</option>
+                <Field label="Société de gradation" optional="(facultatif)">
+                  <Choix className={inputCls} name="grading_company" value={form.grading_company} onChange={handleChange}>
+                    <option value="">Choisir</option>
                     {gradingCompanies.map((c) => <option key={c.id} value={c.nom}>{c.nom}</option>)}
-                  </select>
+                  </Choix>
                 </Field>
-                <Field label="Note" optional="(optionnel)">
-                  <select className={inputCls} name="grade_note" value={form.grade_note} onChange={handleChange}>
-                    <option value="">— Sélectionner —</option>
+                <Field label="Note" optional="(facultatif)">
+                  <Choix className={inputCls} name="grade_note" value={form.grade_note} onChange={handleChange}>
+                    <option value="">Choisir</option>
                     {GRADE_NOTES.map((n) => <option key={n} value={n}>{n}</option>)}
-                  </select>
+                  </Choix>
                 </Field>
               </>
             )}
@@ -183,23 +168,38 @@ export default function AddItemPage({ token, user, onItemAdded, onLogin }) {
           <input className={inputCls} type="number" name="quantite" value={form.quantite} onChange={handleChange} min="1" step="1" required />
         </Field>
 
-        <Field label="Cote actuelle (€)" optional="(optionnel — par défaut = prix d'achat)">
+        <Field label="Cote actuelle (€)" optional="(facultatif, par défaut le prix d'achat)">
           <input className={inputCls} type="number" name="cote_actuelle" value={form.cote_actuelle} onChange={handleChange} step="0.01" min="0" />
         </Field>
 
-        <Field label="Image (URL)" optional="(optionnel)">
+        <Field label="Image (URL)" optional="(facultatif)">
           <input className={inputCls} type="text" name="image" value={form.image} onChange={handleChange} placeholder="https://..." />
         </Field>
 
-        {error && <p className="text-red-700 text-sm text-center font-medium">{error}</p>}
+        {error && <p className="text-down text-sm font-semibold">{error}</p>}
 
-        <button
-          type="submit" disabled={submitting}
-          className="mt-1 py-3 rounded-full border-2 border-poke-dark bg-poke-yellow font-bold cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed hover:bg-yellow-300 transition-colors"
-        >
-          {submitting ? 'Enregistrement...' : 'Ajouter à ma collection'}
+        <button type="submit" disabled={submitting} className="btn btn-primary mt-1">
+          {submitting ? 'Enregistrement…' : 'Ajouter à ma collection'}
         </button>
       </form>
+
+      {/* Aperçu en direct de ce qui sera enregistré */}
+      <aside className="panel p-5 lg:sticky lg:top-28 rise">
+        <p className="text-sm text-ink-soft mb-3">Aperçu</p>
+        <ArticleImage src={form.image || null} alt="" categorie={form.type === 'carte' ? 'Carte' : null}
+          className={`w-full rounded-xl bg-screen ${form.type === 'carte' ? 'aspect-[63/88]' : 'aspect-square'}`} />
+        <p className="font-display font-bold text-lg mt-3 leading-snug">{form.nom || (form.type === 'carte' ? 'Nom de la carte' : 'Nom du produit')}</p>
+        {form.type === 'carte' && (form.set_extension || form.numero_carte) && (
+          <p className="text-sm text-ink-soft">{[form.set_extension, form.numero_carte && `n° ${form.numero_carte}`].filter(Boolean).join(', ')}</p>
+        )}
+        <dl className="grid grid-cols-2 gap-y-1.5 mt-4 text-sm tabular">
+          <dt className="text-ink-soft">Investi</dt>
+          <dd className="text-right font-bold">{euro(Number(form.prix_achat || 0) * Number(form.quantite || 1))}</dd>
+          <dt className="text-ink-soft">Valeur</dt>
+          <dd className="text-right font-bold">{euro(Number(form.cote_actuelle || form.prix_achat || 0) * Number(form.quantite || 1))}</dd>
+        </dl>
+      </aside>
+      </div>
     </div>
   )
 }
