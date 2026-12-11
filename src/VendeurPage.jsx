@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { api, euro, CountUp, Empty, useToast, pseudoOf, confettis, Modal } from './ui.jsx'
-import { AnnonceCard, ArticleImage } from './market.jsx'
+import { AnnonceCard, ArticleImage, PALIERS_LOT } from './market.jsx'
 import { EngagementVideo } from './SecuritePage.jsx'
 import SuiviColis from './SuiviColis.jsx'
 import { BadgePaiement, SuiteAchat, SuiteVente, AlertesPanel, NoteVendeur, CompteStripe, useRetourStripe, allerPayer } from './Confiance.jsx'
@@ -92,7 +92,50 @@ function DateLimite({ v, role }) {
   return <p className={`text-sm mt-2 ${urgent && role === 'vendeur' ? 'text-down font-semibold' : 'text-ink-soft'}`}>{texte}</p>
 }
 
-function VenteRow({ v, role, onConfirm, onCancel, busy, adresse, onExpedier, onRecu, onAction, onPayer }) {
+// Réductions accordées sur les lots (comme sur Vinted) : plus l'acheteur prend
+// d'articles, plus il économise. Elles s'appliquent au prix de chaque article.
+function ReductionsLot({ token, valeur, onChange }) {
+  const toast = useToast()
+  const initial = () => Object.fromEntries(PALIERS_LOT.map((n) => [n, valeur?.[n] ? String(valeur[n]) : '']))
+  const [r, setR] = useState(initial)
+  const [busy, setBusy] = useState(false)
+  useEffect(() => setR(initial()), [JSON.stringify(valeur)]) // eslint-disable-line react-hooks/exhaustive-deps
+  const modifie = PALIERS_LOT.some((n) => Number(r[n] || 0) !== Number(valeur?.[n] || 0))
+  async function enregistrer(e) {
+    e.preventDefault()
+    setBusy(true)
+    try {
+      const reductions = Object.fromEntries(PALIERS_LOT.map((n) => [n, Number(r[n] || 0)]))
+      await api('/api/vendeur/reductions-lot', { token, method: 'PATCH', body: { reductions } })
+      toast('Réductions sur les lots enregistrées'); onChange()
+    } catch (err) { toast(err.message, 'error') } finally { setBusy(false) }
+  }
+  return (
+    <form onSubmit={enregistrer} className="panel p-5 mb-8">
+      <div className="flex flex-col sm:flex-row sm:items-end gap-4">
+        <div className="flex-1">
+          <p className="font-bold">📦 Réductions sur les lots</p>
+          <p className="text-sm text-ink-soft mt-0.5">Les acheteurs réunissent plusieurs de tes articles dans un seul colis. Une réduction les pousse à en prendre plus. Laisse vide pour ne rien accorder.</p>
+        </div>
+        <div className="flex gap-2 items-end">
+          {PALIERS_LOT.map((n) => (
+            <label key={n} className="flex flex-col gap-1 w-20">
+              <span className="text-xs font-semibold text-ink-soft">{n} articles{n === PALIERS_LOT[PALIERS_LOT.length - 1] ? ' et +' : ''}</span>
+              <span className="relative">
+                <input type="number" min="0" max="50" inputMode="numeric" placeholder="0" value={r[n]}
+                  onChange={(e) => setR((x) => ({ ...x, [n]: e.target.value }))} className="field w-full pr-7 tabular" />
+                <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-sm text-ink-soft">%</span>
+              </span>
+            </label>
+          ))}
+          <button type="submit" disabled={busy || !modifie} className="btn btn-primary">Enregistrer</button>
+        </div>
+      </div>
+    </form>
+  )
+}
+
+function VenteRow({ v, role, onConfirm, onCancel, busy, adresse, onExpedier, onRecu, onAction, onPayer, totalLot }) {
   const st = STATUT_VENTE[v.statut]
   const [engagement, setEngagement] = useState(false)
   const autre = role === 'vendeur' ? v.acheteur_pseudo || v.acheteur_email?.split('@')[0] : v.vendeur_pseudo
@@ -104,6 +147,7 @@ function VenteRow({ v, role, onConfirm, onCancel, busy, adresse, onExpedier, onR
           <p className="font-bold">{v.nom}</p>
           <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${st.cls}`}>{st.label}</span>
           <BadgePaiement v={v} role={role} />
+          {v.lot_id && <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-screen border border-line" title="Commandé avec d'autres articles du même vendeur">📦 Lot n° {v.lot_id}</span>}
         </div>
         <p className="text-sm text-ink-soft">
           {role === 'vendeur' ? 'Acheteur' : 'Vendeur'} : <strong className="text-ink">{autre}</strong>
@@ -111,6 +155,9 @@ function VenteRow({ v, role, onConfirm, onCancel, busy, adresse, onExpedier, onR
           , le {new Date(v.created_at).toLocaleDateString('fr-FR')}
         </p>
         {v.message && <p className="text-sm mt-1.5 bg-screen rounded-xl px-3 py-2">« {v.message} »</p>}
+        {v.lot_id && role === 'vendeur' && v.statut !== 'annulee' && (
+          <p className="text-xs mt-1.5 text-ink-soft">Envoie tous les articles du lot n° {v.lot_id} dans le même colis, avec le même numéro de suivi.</p>
+        )}
         <SuiviColis v={v} role={role} adresse={adresse} busy={busy} onExpedier={onExpedier} onRecu={onRecu} />
         {role === 'acheteur' ? <SuiteAchat v={v} busy={busy} onAction={onAction} /> : <SuiteVente v={v} busy={busy} onAction={onAction} />}
         {v.statut === 'conclue' && !v.etape && (
@@ -136,6 +183,7 @@ function VenteRow({ v, role, onConfirm, onCancel, busy, adresse, onExpedier, onR
           <>
             <p className="text-xs text-ink-soft">Tu reçois</p>
             <p className="font-display font-extrabold text-xl tabular leading-tight">{euro(v.prix)}</p>
+            {v.prix_annonce && Number(v.prix_annonce) !== Number(v.prix) && <p className="text-xs text-ink-soft tabular"><span className="line-through">{euro(v.prix_annonce)}</span>, réduction de lot</p>}
             {v.mode_livraison && <p className="text-xs text-ink-soft">Envoi : {libelleLivraison(v.mode_livraison)}</p>}
           </>
         ) : (
@@ -149,13 +197,13 @@ function VenteRow({ v, role, onConfirm, onCancel, busy, adresse, onExpedier, onR
       {v.statut === 'en_attente' && (
         <div className="flex gap-2">
           {role === 'acheteur' && v.paiement === 'a_payer' && (
-            <button onClick={() => onPayer(v)} disabled={busy} className="btn btn-primary btn-sm">Payer {euro(v.total ?? v.prix)}</button>
+            <button onClick={() => onPayer(v)} disabled={busy} className="btn btn-primary btn-sm">{totalLot ? `Payer le lot (${euro(totalLot)})` : `Payer ${euro(v.total ?? v.prix)}`}</button>
           )}
           {role === 'vendeur' && v.paiement !== 'a_payer' && (
             <button onClick={() => onConfirm(v)} disabled={busy || !engagement} className="btn btn-primary btn-sm">Confirmer la vente</button>
           )}
           <button onClick={() => onCancel(v)} disabled={busy} className="btn btn-sm">
-            {role === 'vendeur' ? 'Refuser' : 'Annuler'}
+            {role === 'vendeur' ? 'Refuser' : v.lot_id && v.paiement === 'a_payer' ? 'Annuler le lot' : 'Annuler'}
           </button>
         </div>
       )}
@@ -235,6 +283,10 @@ export default function VendeurPage({ user, token, vendeur, onVendeurChange, onP
   if (!vendeur) return <div className="py-10"><div className="skeleton h-72" /></div>
 
   const enAttente = ventes.ventes.filter((v) => v.statut === 'en_attente')
+  // Un lot se paie en une fois : le bouton affiche le total de tous ses articles à payer.
+  const lotAPayer = (lotId) => ventes.achats
+    .filter((x) => x.lot_id === lotId && x.paiement === 'a_payer' && x.statut === 'en_attente')
+    .reduce((s, x) => s + Number(x.total ?? x.prix), 0)
   const tabs = [
     ...(isVendeur ? [['commandes', 'Commandes reçues', enAttente.length], ['annonces', 'Mes annonces', annonces.filter((a) => a.statut === 'active').length]] : []),
     ['achats', 'Mes achats', ventes.achats.filter((v) => v.statut === 'en_attente').length],
@@ -281,6 +333,7 @@ export default function VendeurPage({ user, token, vendeur, onVendeurChange, onP
               </div>
             ))}
           </div>
+          <ReductionsLot token={token} valeur={vendeur.reductions_lot} onChange={onVendeurChange} />
         </>
       )}
 
@@ -344,9 +397,10 @@ export default function VendeurPage({ user, token, vendeur, onVendeurChange, onP
           <ul className="flex flex-col gap-3">
             {ventes.achats.map((v) => (
               <VenteRow key={v.id} v={v} role="acheteur" busy={busy} onAction={act}
+                totalLot={v.lot_id && v.paiement === 'a_payer' ? lotAPayer(v.lot_id) : null}
                 onPayer={(x) => { setBusy(true); allerPayer(x.id, token).catch((e) => { toast(e.message, 'error'); setBusy(false) }) }}
                 onRecu={(x) => act(`/api/ventes/${x.id}/recu`, 'Réception confirmée')}
-                onCancel={(x) => act(`/api/ventes/${x.id}/annuler`, 'Commande annulée')} />
+                onCancel={(x) => act(`/api/ventes/${x.id}/annuler`, x.lot_id && x.paiement === 'a_payer' ? 'Lot annulé' : 'Commande annulée')} />
             ))}
           </ul>
         )

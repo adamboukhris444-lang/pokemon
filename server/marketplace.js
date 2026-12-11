@@ -11,9 +11,9 @@
 // la plus-value réalisée.
 import { Router } from 'express'
 import { pool } from './db.js'
-import { authMiddleware } from './auth.js'
+import { authMiddleware, verifyToken } from './auth.js'
 import { recomputeItem, StockInsuffisant } from './recompute.js'
-import { LIVRAISONS, LIVRAISONS_PAR_DEFAUT, COMMISSION, detailPrix } from './frais.js'
+import { LIVRAISONS, LIVRAISONS_PAR_DEFAUT, COMMISSION, detailPrix, detailLot, reductionPour, reductionsValides, MAX_ARTICLES_LOT } from './frais.js'
 import { calculerIndice, variationsProduit } from './indice.js'
 import { messageSysteme, offreValable } from './messagerie.js'
 import { photosValides, MAX_PHOTOS } from './photos.js'
@@ -92,6 +92,26 @@ export async function ensureMarketTables() {
     -- dernière adresse de l'acheteur, proposée à son achat suivant.
     ALTER TABLE vente ADD COLUMN IF NOT EXISTS adresse_livraison jsonb;
     ALTER TABLE user_account ADD COLUMN IF NOT EXISTS adresse_livraison jsonb;
+    -- Lots : plusieurs articles d'un même vendeur, un seul paiement et un seul port.
+    ALTER TABLE user_account ADD COLUMN IF NOT EXISTS reductions_lot jsonb;
+    CREATE TABLE IF NOT EXISTS lot (
+      id             serial PRIMARY KEY,
+      acheteur_id    integer NOT NULL REFERENCES user_account(id) ON DELETE CASCADE,
+      vendeur_id     integer NOT NULL REFERENCES user_account(id) ON DELETE CASCADE,
+      nb             integer NOT NULL,
+      sous_total     numeric(10,2) NOT NULL,
+      reduction_pct  integer NOT NULL DEFAULT 0,
+      reduction      numeric(10,2) NOT NULL DEFAULT 0,
+      mode_livraison varchar(30) NOT NULL,
+      frais_port     numeric(10,2) NOT NULL DEFAULT 0,
+      commission     numeric(10,2) NOT NULL DEFAULT 0,
+      total          numeric(10,2) NOT NULL,
+      created_at     timestamptz NOT NULL DEFAULT now()
+    );
+    ALTER TABLE vente ADD COLUMN IF NOT EXISTS lot_id integer REFERENCES lot(id) ON DELETE SET NULL;
+    -- Prix affiché avant la réduction de lot (le prix payé, lui, fait le cours).
+    ALTER TABLE vente ADD COLUMN IF NOT EXISTS prix_annonce numeric(10,2);
+    CREATE INDEX IF NOT EXISTS vente_lot_idx ON vente(lot_id) WHERE lot_id IS NOT NULL;
     CREATE INDEX IF NOT EXISTS vente_produit_idx ON vente(produit_key, conclue_at) WHERE statut = 'conclue';
     CREATE INDEX IF NOT EXISTS vente_vendeur_idx ON vente(vendeur_id);
     CREATE INDEX IF NOT EXISTS vente_acheteur_idx ON vente(acheteur_id);
@@ -207,7 +227,7 @@ marketRouter.get('/api/frais', (req, res) => res.json({ livraisons: LIVRAISONS, 
 marketRouter.get('/api/vendeur/me', authMiddleware, async (req, res) => {
   try {
     const { rows } = await pool.query(
-      `SELECT u.id, u.pseudo, u.email, u.is_vendeur, u.is_admin, u.vendeur_depuis, u.vendeur_bio, u.vendeur_ville,
+      `SELECT u.id, u.pseudo, u.email, u.is_vendeur, u.is_admin, u.vendeur_depuis, u.vendeur_bio, u.vendeur_ville, u.reductions_lot,
               COALESCE(s.nb_ventes, 0)::int AS nb_ventes, COALESCE(s.chiffre, 0) AS chiffre,
               (SELECT count(*)::int FROM annonce WHERE user_id = u.id AND statut = 'active') AS nb_actives,
               (SELECT count(*)::int FROM vente WHERE vendeur_id = u.id AND statut = 'en_attente') AS nb_en_attente,
@@ -248,7 +268,7 @@ marketRouter.post('/api/vendeur/activer', authMiddleware, async (req, res) => {
 marketRouter.get('/api/vendeurs/:id', async (req, res) => {
   try {
     const { rows } = await pool.query(
-      `SELECT u.id, u.pseudo, u.vendeur_depuis, u.vendeur_bio, u.vendeur_ville,
+      `SELECT u.id, u.pseudo, u.vendeur_depuis, u.vendeur_bio, u.vendeur_ville, u.reductions_lot,
               (SELECT count(*)::int FROM vente WHERE vendeur_id = u.id AND statut = 'conclue') AS nb_ventes,
               ${REPUTATION_SQL('u.id')}
        FROM user_account u WHERE u.id = $1 AND u.is_vendeur`,
@@ -278,10 +298,128 @@ const ANNONCE_SELECT = `
     FROM vente WHERE produit_key = a.produit_key AND statut = 'conclue' AND langue = a.langue
   ) c ON true`
 
+// ── Recherche dans la marketplace ───────────────────────────────────────────
+// Tout se filtre, se trie et se pagine ici, pour que la page reste rapide quel
+// que soit le nombre d'annonces. La recherche ignore les accents et la casse,
+// exige chaque mot tapé, et comprend les noms anglais des Pokémon
+// (« charizard » trouve « Dracaufeu »).
+// Majuscules accentuées comprises : selon la configuration de la base, lower() ne les convertit pas.
+const AVEC_ACCENTS = 'àâäáãåçéèêëíìîïñóòôöõúùûüýÿÀÂÄÁÃÅÇÉÈÊËÍÌÎÏÑÓÒÔÖÕÚÙÛÜÝ'
+const SANS_ACCENTS = 'aaaaaaceeeeiiiinooooouuuuyyaaaaaaceeeeiiiinooooouuuuy'
+const normSql = (expr) => `translate(lower(${expr}), '${AVEC_ACCENTS}', '${SANS_ACCENTS}')`
+const normTexte = (s) => String(s ?? '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
+  .replace(/œ/g, 'oe').replace(/æ/g, 'ae')
+const echapperLike = (s) => s.replace(/[\\%_]/g, (c) => `\\${c}`)
+
+// Noms des Pokémon (anglais → français), relus au plus une fois par heure.
+let nomsPokemon = { at: 0, liste: [] }
+async function traductionsPokemon() {
+  if (Date.now() - nomsPokemon.at < 3600000) return nomsPokemon.liste
+  const { rows } = await pool.query('SELECT name, name_fr FROM pokemon WHERE name_fr IS NOT NULL')
+  nomsPokemon = { at: Date.now(), liste: rows.map((r) => [normTexte(r.name).replace(/-/g, ' '), normTexte(r.name_fr)]) }
+  return nomsPokemon.liste
+}
+
+// Variantes d'un mot cherché : lui-même, plus le nom français des Pokémon dont
+// le nom anglais commence par ce mot (à partir de 4 lettres, pour éviter le bruit).
+async function variantes(mot) {
+  const v = new Set([mot])
+  if (mot.length >= 4) {
+    for (const [en, fr] of await traductionsPokemon()) if (en.startsWith(mot)) v.add(fr)
+  }
+  return [...v]
+}
+
+export const TRIS_ANNONCES = {
+  recent: 'created_at DESC',
+  prix_asc: 'prix ASC, created_at DESC',
+  prix_desc: 'prix DESC, created_at DESC',
+  // Écart au dernier prix payé : les articles jamais vendus passent après.
+  affaire: '(prix - cours_dernier) / NULLIF(cours_dernier, 0) ASC NULLS LAST, created_at DESC',
+  populaire: 'nb_favoris DESC, created_at DESC',
+}
+const PAR_PAGE = 24
+
+// Membre connecté, s'il y en a un (les filtres « mes likes » en ont besoin).
+function membreFacultatif(req) {
+  const header = req.headers.authorization
+  const token = header?.startsWith('Bearer ') ? header.slice(7) : req.cookies?.token
+  if (!token) return null
+  try { return verifyToken(token) } catch { return null }
+}
+
+const liste = (v) => String(v ?? '').split(',').map((s) => s.trim()).filter(Boolean).slice(0, 20)
+const nombre = (v) => (v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Math.max(0, Number(v)))
+
 marketRouter.get('/api/annonces', async (req, res) => {
+  const q = req.query
+  const params = []
+  const p = (v) => { params.push(v); return `$${params.length}` }
+  const conditions = [`a.statut = 'active'`]
   try {
-    const { rows } = await pool.query(`${ANNONCE_SELECT} WHERE a.statut = 'active' ORDER BY a.created_at DESC`)
-    res.json(rows)
+    const mots = normTexte(q.q).split(/[^a-z0-9]+/).filter(Boolean).slice(0, 8)
+    if (mots.length) {
+      const champ = normSql(`concat_ws(' ', a.nom, a.set_extension, a.numero_carte, a.categorie, u.pseudo)`)
+      for (const mot of mots) {
+        const motifs = (await variantes(mot)).map((m) => `%${echapperLike(m)}%`)
+        conditions.push(`${champ} LIKE ANY(${p(motifs)}::text[])`)
+      }
+    }
+    const cats = liste(q.cat)
+    if (cats.length) conditions.push(`a.categorie = ANY(${p(cats)}::text[])`)
+    const etats = liste(q.etat)
+    if (etats.length) conditions.push(`a.etat = ANY(${p(etats)}::text[])`)
+    const langues = liste(q.langue)
+    if (langues.length) conditions.push(`a.langue = ANY(${p(langues)}::text[])`)
+    if (q.ext) conditions.push(`a.set_extension = ${p(String(q.ext))}`)
+    const min = nombre(q.prix_min), max = nombre(q.prix_max)
+    if (min !== null) conditions.push(`a.prix >= ${p(min)}`)
+    if (max !== null) conditions.push(`a.prix <= ${p(max)}`)
+    if (q.livraison && LIVRAISONS.some((l) => l.id === q.livraison)) conditions.push(`${p(q.livraison)} = ANY(a.livraisons)`)
+    if (q.sous_cote === '1') conditions.push('c.dernier IS NOT NULL AND a.prix < c.dernier')
+    if (/^\d+$/.test(String(q.vendeur ?? ''))) conditions.push(`a.user_id = ${p(Number(q.vendeur))}`)
+    if (q.favoris === '1') {
+      const membre = membreFacultatif(req)
+      if (!membre) throw new HttpError(401, 'Connecte-toi pour voir tes likes.')
+      conditions.push(`EXISTS (SELECT 1 FROM favori f WHERE f.annonce_id = a.id AND f.user_id = ${p(membre.id)})`)
+    }
+
+    const ordre = TRIS_ANNONCES[q.tri] || TRIS_ANNONCES.recent
+    const parPage = Math.min(60, Math.max(1, Number(q.par_page) || PAR_PAGE))
+    const page = Math.max(1, Math.floor(Number(q.page)) || 1)
+
+    const [{ rows }, { rows: facettes }] = await Promise.all([
+      pool.query(
+        `SELECT *, count(*) OVER()::int AS total_resultats
+         FROM (${ANNONCE_SELECT} WHERE ${conditions.join(' AND ')}) x
+         ORDER BY ${ordre}, id DESC
+         LIMIT ${parPage} OFFSET ${(page - 1) * parPage}`, params),
+      // Les choix proposés dans les filtres : tout ce qui est en ligne, quels
+      // que soient les filtres posés (pour pouvoir en changer sans tout effacer).
+      pool.query(`
+        SELECT 'categorie' AS type, categorie AS valeur, count(*)::int AS n FROM annonce WHERE statut = 'active' AND categorie IS NOT NULL GROUP BY 2
+        UNION ALL SELECT 'etat', etat, count(*)::int FROM annonce WHERE statut = 'active' AND etat IS NOT NULL GROUP BY 2
+        UNION ALL SELECT 'langue', langue, count(*)::int FROM annonce WHERE statut = 'active' GROUP BY 2
+        UNION ALL SELECT 'extension', set_extension, count(*)::int FROM annonce WHERE statut = 'active' AND set_extension IS NOT NULL GROUP BY 2
+        UNION ALL SELECT 'prix_max', ceil(max(prix))::text, count(*)::int FROM annonce WHERE statut = 'active'`),
+    ])
+    const total = rows[0]?.total_resultats ?? 0
+    const parType = (t) => facettes.filter((f) => f.type === t).map((f) => ({ valeur: f.valeur, n: f.n }))
+      .sort((a, b) => b.n - a.n || a.valeur.localeCompare(b.valeur, 'fr'))
+    res.json({
+      annonces: rows.map(({ total_resultats, ...a }) => a),
+      total,
+      page,
+      pages: Math.max(1, Math.ceil(total / parPage)),
+      facettes: {
+        categories: parType('categorie'),
+        etats: parType('etat'),
+        langues: parType('langue'),
+        extensions: parType('extension'),
+        prix_max: Number(facettes.find((f) => f.type === 'prix_max')?.valeur) || 0,
+        livraisons: LIVRAISONS.map(({ id, label }) => ({ id, label })),
+      },
+    })
   } catch (err) { fail(res, err, 'Impossible de récupérer les annonces.') }
 })
 
@@ -327,7 +465,7 @@ marketRouter.get('/api/annonces/:id', async (req, res, next) => {
     if (!a) throw new HttpError(404, 'Cette annonce n\'existe plus.')
     const [vendeur, autres, similaires, cours] = await Promise.all([
       pool.query(
-        `SELECT u.id, u.pseudo, u.vendeur_ville, u.vendeur_bio, u.vendeur_depuis, u.created_at,
+        `SELECT u.id, u.pseudo, u.vendeur_ville, u.vendeur_bio, u.vendeur_depuis, u.created_at, u.reductions_lot,
                 (SELECT count(*)::int FROM vente WHERE vendeur_id = u.id AND statut = 'conclue') AS nb_ventes,
                 (SELECT count(*)::int FROM annonce WHERE user_id = u.id AND statut = 'active') AS nb_annonces,
                 ${REPUTATION_SQL('u.id')}
@@ -508,6 +646,84 @@ marketRouter.post('/api/annonces/:id/acheter', authMiddleware, async (req, res) 
   } catch (err) { fail(res, err, 'Impossible de passer la commande.') }
 })
 
+// ─── Lots ────────────────────────────────────────────────────────────────────
+// Comme sur Vinted : plusieurs articles d'un même vendeur, un seul paiement et
+// un seul port, avec la réduction que le vendeur accorde selon le nombre
+// d'articles. Chaque article reste une commande (`vente`) à part entière, reliée
+// aux autres par `lot_id` : confirmation, vérification au centre, litige et
+// remboursement se font article par article, comme pour un achat simple.
+
+// Le vendeur règle ses réductions : { "2": 5, "3": 10, "5": 15 } (en %).
+marketRouter.patch('/api/vendeur/reductions-lot', authMiddleware, requireVendeur, async (req, res) => {
+  try {
+    const r = reductionsValides(req.body?.reductions)
+    if (r.erreur) throw new HttpError(400, r.erreur)
+    await pool.query('UPDATE user_account SET reductions_lot = $2 WHERE id = $1', [req.user.id, r.reductions])
+    res.json({ reductions_lot: r.reductions })
+  } catch (err) { fail(res, err, 'Impossible d\'enregistrer tes réductions.') }
+})
+
+marketRouter.post('/api/lots', authMiddleware, async (req, res) => {
+  try {
+    const out = await inTransaction(async (db) => {
+      const ids = [...new Set((Array.isArray(req.body?.annonces) ? req.body.annonces : []).map(Number).filter(Number.isInteger))]
+      if (ids.length < 2) throw new HttpError(400, 'Choisis au moins 2 articles pour faire un lot.')
+      if (ids.length > MAX_ARTICLES_LOT) throw new HttpError(400, `Un lot compte au plus ${MAX_ARTICLES_LOT} articles.`)
+      // FOR UPDATE, dans l'ordre des id : pas d'interblocage entre deux acheteurs.
+      const { rows: annonces } = await db.query('SELECT * FROM annonce WHERE id = ANY($1) ORDER BY id FOR UPDATE', [ids])
+      if (annonces.length !== ids.length) throw new HttpError(409, 'Un des articles n\'existe plus : retire-le du lot.')
+      const vendeurId = annonces[0].user_id
+      if (annonces.some((a) => a.user_id !== vendeurId)) throw new HttpError(400, 'Un lot réunit des articles d\'un seul et même vendeur.')
+      if (vendeurId === req.user.id) throw new HttpError(400, 'Tu ne peux pas acheter tes propres annonces.')
+      const pris = annonces.find((a) => a.statut !== 'active')
+      if (pris) throw new HttpError(409, `« ${pris.nom} » vient d'être réservé par un autre membre : retire-le du lot.`)
+      if (req.body?.engagement_video !== true) throw new HttpError(400, 'Engage-toi à filmer l\'ouverture du colis (règles de sécurité).')
+      const mode = req.body?.livraison
+      if (!mode || annonces.some((a) => !(a.livraisons || []).includes(mode))) {
+        throw new HttpError(400, 'Choisis un mode de livraison proposé pour tous les articles du lot.')
+      }
+      let adresse = null
+      if (mode !== 'main_propre') {
+        const r = adresseValide(req.body?.adresse)
+        if (r.erreur) throw new HttpError(400, r.erreur)
+        adresse = r.adresse
+        await db.query('UPDATE user_account SET adresse_livraison = $1 WHERE id = $2', [adresse, req.user.id])
+      }
+
+      const { rows: [vendeur] } = await db.query('SELECT reductions_lot FROM user_account WHERE id = $1', [vendeurId])
+      const pct = reductionPour(vendeur?.reductions_lot, annonces.length)
+      const d = detailLot(annonces.map((a) => a.prix), mode, pct)
+      const { rows: [lot] } = await db.query(
+        `INSERT INTO lot (acheteur_id, vendeur_id, nb, sous_total, reduction_pct, reduction, mode_livraison, frais_port, commission, total)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
+        [req.user.id, vendeurId, annonces.length, d.sous_total, pct, d.reduction, mode, d.livraison, d.commission, d.total])
+      await db.query(`UPDATE annonce SET statut = 'reservee', updated_at = now() WHERE id = ANY($1)`, [ids])
+
+      const paiement = STRIPE_ACTIF ? 'a_payer' : 'bloque'
+      const ventes = []
+      for (const [i, a] of annonces.entries()) {
+        const part = d.parts[i]
+        const { rows: [v] } = await db.query(
+          `INSERT INTO vente (annonce_id, vendeur_id, acheteur_id, produit_key, nom, categorie, set_extension,
+                              numero_carte, etat, image_url, prix, message, langue, mode_livraison, frais_port, commission, total,
+                              engagement_acheteur_at, paiement, adresse_livraison, lot_id, prix_annonce)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17, now(), $18, $19, $20, $21) RETURNING *`,
+          [a.id, a.user_id, req.user.id, a.produit_key, a.nom, a.categorie, a.set_extension,
+           a.numero_carte, a.etat, a.image_url, part.prix, req.body?.message || null, a.langue,
+           mode, part.port, part.commission, part.total, paiement, adresse, lot.id, a.prix])
+        ventes.push(v)
+        await messageSysteme(db, a.id, req.user.id,
+          `Commande passée dans un lot de ${annonces.length} articles (lot n° ${lot.id})`
+          + `${pct ? `, avec ${pct} % de réduction` : ''} : ${part.prix.toFixed(2).replace('.', ',')} € pour cet article. `
+          + 'Le vendeur confirme chaque article depuis son espace vendeur et les envoie dans un seul colis. '
+          + 'Règles de sécurité : le vendeur filme l\'emballage et l\'envoi, l\'acheteur filme l\'ouverture du colis en une seule prise.')
+      }
+      return { lot, ventes, paiement, vente_id: ventes[0].id }
+    })
+    res.status(201).json(out)
+  } catch (err) { fail(res, err, 'Impossible de commander ce lot.') }
+})
+
 const VENTE_SELECT = `
   SELECT v.*, a.item_id,
          ve.pseudo AS vendeur_pseudo, ac.pseudo AS acheteur_pseudo, ac.email AS acheteur_email,
@@ -584,19 +800,34 @@ marketRouter.post('/api/ventes/:id/annuler', authMiddleware, async (req, res) =>
       const v = rows[0]
       if (!v) throw new HttpError(404, 'Commande introuvable.')
       if (v.statut !== 'en_attente') throw new HttpError(409, 'Cette commande a déjà été traitée.')
+      // Lot pas encore payé : un seul paiement pour tous les articles, donc tout
+      // le lot est annulé. Une fois payé, chaque article s'annule (et se rembourse) seul.
+      let groupe = [v]
+      if (v.lot_id && v.paiement === 'a_payer') {
+        const { rows: autres } = await db.query(
+          `SELECT * FROM vente WHERE lot_id = $1 AND id <> $2 AND statut = 'en_attente' AND paiement = 'a_payer' ORDER BY id FOR UPDATE`,
+          [v.lot_id, v.id])
+        groupe = [v, ...autres]
+      }
       // Commande pas encore payée : rien à rembourser (et la page de paiement Stripe est fermée).
       const solde = await solderSessionAvantAnnulation(v)
-      const upd = await db.query(
-        `UPDATE vente SET statut = 'annulee', paiement = $2, paiement_at = now(),
-                stripe_payment_intent = COALESCE($3, stripe_payment_intent), stripe_charge = COALESCE($4, stripe_charge)
-         WHERE id = $1 RETURNING *`, [v.id, solde.paiement, solde.pi || null, solde.charge || null])
-      if (v.annonce_id) await messageSysteme(db, v.annonce_id, v.acheteur_id, 'Commande annulée : l\'article est de nouveau en vente.')
-      if (v.annonce_id) {
-        await db.query(
-          `UPDATE annonce SET statut = 'active', updated_at = now() WHERE id = $1 AND statut = 'reservee'`, [v.annonce_id]
-        )
+      let annulee = null
+      for (const x of groupe) {
+        const upd = await db.query(
+          `UPDATE vente SET statut = 'annulee', paiement = $2, paiement_at = now(),
+                  stripe_payment_intent = COALESCE($3, stripe_payment_intent), stripe_charge = COALESCE($4, stripe_charge)
+           WHERE id = $1 RETURNING *`, [x.id, solde.paiement, solde.pi || null, solde.charge || null])
+        annulee ||= upd.rows[0]
+        if (x.annonce_id) {
+          await messageSysteme(db, x.annonce_id, x.acheteur_id, groupe.length > 1
+            ? `Commande du lot n° ${x.lot_id} annulée : l'article est de nouveau en vente.`
+            : 'Commande annulée : l\'article est de nouveau en vente.')
+          await db.query(
+            `UPDATE annonce SET statut = 'active', updated_at = now() WHERE id = $1 AND statut = 'reservee'`, [x.annonce_id]
+          )
+        }
       }
-      return upd.rows[0]
+      return annulee
     })
     res.json(vente.acheteur_id === req.user.id ? vente : sansAdresse(vente))
   } catch (err) { fail(res, err, 'Impossible d\'annuler la commande.') }

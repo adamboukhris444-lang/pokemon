@@ -129,6 +129,15 @@ async function enregistrerPaiement(venteId, session) {
   return v
 }
 
+// Une session peut couvrir plusieurs commandes (un lot) : toutes passent au séquestre.
+async function enregistrerSession(session) {
+  const { rows } = await pool.query(
+    `SELECT id FROM vente WHERE stripe_session_id = $1 AND paiement = 'a_payer' ORDER BY id`, [session.id])
+  let premiere = null
+  for (const { id } of rows) premiere ||= await enregistrerPaiement(id, session)
+  return premiere
+}
+
 let enCours = null
 export function synchroniserStripe() {
   if (!STRIPE_ACTIF) return Promise.resolve()
@@ -147,7 +156,7 @@ async function passage() {
   for (const v of attente) {
     try {
       const s = v.stripe_session_id ? await stripe('GET', `/checkout/sessions/${v.stripe_session_id}`) : null
-      if (s?.payment_status === 'paid') { await enregistrerPaiement(v.id, s); continue }
+      if (s?.payment_status === 'paid') { await enregistrerSession(s); continue }
       if (s && s.status === 'open') await stripe('POST', `/checkout/sessions/${s.id}/expire`).catch(() => {})
       await pool.query(`UPDATE vente SET statut = 'annulee', paiement = 'non_paye', paiement_at = now() WHERE id = $1 AND paiement = 'a_payer'`, [v.id])
       if (v.annonce_id) {
@@ -159,11 +168,14 @@ async function passage() {
 
   // 2. Remboursements dus (annulation, refus du centre, litige gagné par l'acheteur).
   const { rows: aRembourser } = await pool.query(
-    `SELECT id, stripe_payment_intent FROM vente
+    `SELECT id, stripe_payment_intent, lot_id, total FROM vente
      WHERE paiement = 'rembourse' AND stripe_payment_intent IS NOT NULL AND stripe_refund IS NULL`)
   for (const v of aRembourser) {
     try {
-      const r = await stripe('POST', '/refunds', { payment_intent: v.stripe_payment_intent, metadata: { vente_id: v.id } }, `refund-vente-${v.id}`)
+      // Article d'un lot : le paiement couvre tout le lot, on ne rembourse que sa part.
+      const params = { payment_intent: v.stripe_payment_intent, metadata: { vente_id: v.id } }
+      if (v.lot_id && v.total) params.amount = centimes(v.total)
+      const r = await stripe('POST', '/refunds', params, `refund-vente-${v.id}`)
       await pool.query('UPDATE vente SET stripe_refund = $2, stripe_erreur = NULL WHERE id = $1', [v.id, r.id])
     } catch (e) { await noterErreur(v.id, e) }
   }
@@ -217,21 +229,26 @@ stripeRouter.post('/api/ventes/:id/payer', authMiddleware, async (req, res) => {
     if (!v) return res.status(404).json({ error: 'Commande introuvable.' })
     if (v.paiement !== 'a_payer') return res.status(409).json({ error: 'Cette commande est déjà payée ou annulée.' })
     const base = site(req)
-    const lignes = [{ nom: v.nom, montant: v.prix }]
-    if (Number(v.frais_port) > 0) lignes.push({ nom: 'Livraison', montant: v.frais_port })
-    if (Number(v.commission) > 0) lignes.push({ nom: 'Protection acheteur PokeStars', montant: v.commission })
+    // Un lot se paie en une fois : tous ses articles encore à payer.
+    const ventes = v.lot_id
+      ? (await pool.query(`SELECT * FROM vente WHERE lot_id = $1 AND acheteur_id = $2 AND paiement = 'a_payer' AND statut = 'en_attente' ORDER BY id`, [v.lot_id, req.user.id])).rows
+      : [v]
+    const somme = (k) => ventes.reduce((s, x) => s + Number(x[k] || 0), 0)
+    const lignes = ventes.map((x) => ({ nom: x.nom, montant: x.prix }))
+    if (somme('frais_port') > 0) lignes.push({ nom: 'Livraison', montant: somme('frais_port') })
+    if (somme('commission') > 0) lignes.push({ nom: 'Protection acheteur PokeStars', montant: somme('commission') })
     const s = await stripe('POST', '/checkout/sessions', {
       mode: 'payment',
       customer_email: v.email,
       locale: 'fr',
       line_items: lignes.map((l) => ({ quantity: 1, price_data: { currency: 'eur', unit_amount: centimes(l.montant), product_data: { name: l.nom } } })),
-      payment_intent_data: { transfer_group: `vente-${v.id}`, metadata: { vente_id: v.id } },
-      metadata: { vente_id: v.id },
+      payment_intent_data: { transfer_group: v.lot_id ? `lot-${v.lot_id}` : `vente-${v.id}`, metadata: { vente_id: v.id, ...(v.lot_id ? { lot_id: v.lot_id } : {}) } },
+      metadata: { vente_id: v.id, ...(v.lot_id ? { lot_id: v.lot_id } : {}) },
       expires_at: Math.floor(Date.now() / 1000) + 31 * 60,
       success_url: `${base}/vendeur/achats?paiement=ok&vente=${v.id}`,
       cancel_url: `${base}/vendeur/achats?paiement=annule&vente=${v.id}`,
     })
-    await pool.query('UPDATE vente SET stripe_session_id = $2 WHERE id = $1', [v.id, s.id])
+    await pool.query('UPDATE vente SET stripe_session_id = $2 WHERE id = ANY($1)', [ventes.map((x) => x.id), s.id])
     res.json({ url: s.url })
   } catch (e) { erreur(res, e, 'Impossible d\'ouvrir le paiement.') }
 })
@@ -244,7 +261,7 @@ stripeRouter.post('/api/ventes/:id/verifier-paiement', authMiddleware, async (re
     if (!v) return res.status(404).json({ error: 'Commande introuvable.' })
     if (v.paiement === 'a_payer' && v.stripe_session_id) {
       const s = await stripe('GET', `/checkout/sessions/${v.stripe_session_id}`)
-      if (s.payment_status === 'paid') return res.json({ paiement: (await enregistrerPaiement(v.id, s))?.paiement || 'bloque' })
+      if (s.payment_status === 'paid') return res.json({ paiement: (await enregistrerSession(s))?.paiement || 'bloque' })
     }
     res.json({ paiement: v.paiement })
   } catch (e) { erreur(res, e, 'Impossible de vérifier le paiement.') }
@@ -468,12 +485,8 @@ export async function webhookStripe(req, res) {
   try {
     const o = ev.data?.object || {}
     if (ev.type === 'checkout.session.completed' || ev.type === 'checkout.session.async_payment_succeeded') {
-      const venteId = Number(o.metadata?.vente_id)
-      if (venteId && o.payment_status === 'paid') {
-        const { rows: [v] } = await pool.query('SELECT stripe_session_id FROM vente WHERE id = $1', [venteId])
-        // Seule la session enregistrée pour cette commande compte.
-        if (v && v.stripe_session_id === o.id) await enregistrerPaiement(venteId, o)
-      }
+      // Seules les commandes qui ont enregistré cette session comptent (une, ou tout un lot).
+      if (o.id && o.payment_status === 'paid') await enregistrerSession(o)
     } else if (ev.type === 'account.updated') {
       const pret = Boolean(o.details_submitted && o.capabilities?.transfers === 'active')
       const { rowCount } = await pool.query(

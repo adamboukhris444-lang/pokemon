@@ -37,3 +37,58 @@ export function detailPrix(prix, modeId) {
   const commission = commissionDe(article)
   return { article, livraison: l.prix, commission, total: arrondi(article + l.prix + commission), mode: l.id }
 }
+
+// ─── Lots ────────────────────────────────────────────────────────────────────
+// Comme sur Vinted : l'acheteur réunit plusieurs articles d'un même vendeur, paie
+// une seule fois et un seul port. Le vendeur peut accorder une réduction selon
+// le nombre d'articles (paliers fixes, de 0 à 50 %).
+export const PALIERS_LOT = [2, 3, 5]
+export const MAX_ARTICLES_LOT = 20
+
+// { "2": 5, "3": 10, "5": 15 } nettoyé ; null si aucune réduction.
+export function reductionsValides(brut) {
+  const out = {}
+  for (const n of PALIERS_LOT) {
+    const pct = Math.round(Number(brut?.[n] ?? brut?.[String(n)] ?? 0))
+    if (!Number.isFinite(pct) || pct < 0 || pct > 50) return { erreur: 'Une réduction va de 0 à 50 %.' }
+    if (pct > 0) out[n] = pct
+  }
+  return { reductions: Object.keys(out).length ? out : null }
+}
+
+// Réduction accordée pour `nb` articles : le palier atteint le plus généreux.
+export function reductionPour(reductions, nb) {
+  let pct = 0
+  for (const n of PALIERS_LOT) if (nb >= n) pct = Math.max(pct, Number(reductions?.[n] ?? reductions?.[String(n)] ?? 0))
+  return pct
+}
+
+// Décomposition d'un lot. Port et protection acheteur sont comptés une fois pour
+// le lot, puis répartis entre les articles au prorata de leur prix : chaque
+// commande garde son propre total, ce qui permet de rembourser un article seul.
+export function detailLot(prixArticles, modeId, pct = 0) {
+  const l = livraison(modeId)
+  if (!l || !prixArticles.length) return null
+  const prix = prixArticles.map((p) => Math.max(0.01, arrondi(Number(p) * (1 - pct / 100))))
+  const sousTotal = arrondi(prixArticles.reduce((s, p) => s + Number(p), 0))
+  const articles = arrondi(prix.reduce((s, p) => s + p, 0))
+  const commission = arrondi(COMMISSION.fixe + articles * COMMISSION.taux)
+  const repartir = (montant) => {
+    const parts = prix.map((p) => arrondi(montant * p / articles))
+    parts[0] = arrondi(parts[0] + montant - parts.reduce((s, x) => s + x, 0))
+    return parts
+  }
+  const ports = repartir(l.prix)
+  const commissions = repartir(commission)
+  return {
+    mode: l.id,
+    pct,
+    sous_total: sousTotal,
+    reduction: arrondi(sousTotal - articles),
+    articles,
+    livraison: l.prix,
+    commission,
+    total: arrondi(articles + l.prix + commission),
+    parts: prix.map((p, i) => ({ prix: p, port: ports[i], commission: commissions[i], total: arrondi(p + ports[i] + commissions[i]) })),
+  }
+}

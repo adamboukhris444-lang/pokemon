@@ -105,6 +105,24 @@ export function detailPrix(prix, mode, frais) {
   return { article: Number(prix), port, commission, total: arrondi(Number(prix) + port + commission), livraison: l }
 }
 
+// Lots : mêmes règles que server/frais.js (paliers 2, 3 et 5 articles).
+export const PALIERS_LOT = [2, 3, 5]
+export function reductionPour(reductions, nb) {
+  let pct = 0
+  for (const n of PALIERS_LOT) if (nb >= n) pct = Math.max(pct, Number(reductions?.[n] ?? 0))
+  return pct
+}
+// Meilleure réduction proposée par un vendeur (pour l'annoncer), 0 sinon.
+export const reductionMax = (reductions) => Math.max(0, ...PALIERS_LOT.map((n) => Number(reductions?.[n] ?? 0)))
+export function detailLot(prixArticles, mode, frais, pct = 0) {
+  const l = frais?.livraisons.find((x) => x.id === mode)
+  const sousTotal = arrondi(prixArticles.reduce((s, p) => s + Number(p), 0))
+  const article = arrondi(prixArticles.reduce((s, p) => s + Math.max(0.01, arrondi(Number(p) * (1 - pct / 100))), 0))
+  const commission = commissionDe(article, frais)
+  const port = l ? l.prix : 0
+  return { sousTotal, reduction: arrondi(sousTotal - article), article, port, commission, total: arrondi(article + port + commission), livraison: l, pct }
+}
+
 export const lienAnnonce = (id) => `/annonce/${id}`
 
 // Vignette d'annonce, cliquable en entier vers la page de détail (lien étiré
@@ -427,5 +445,166 @@ export function CoeurFavori({ id, onLogin, className = '', taille = 'sm' }) {
           fill={actif ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="2" strokeLinejoin="round" />
       </svg>
     </button>
+  )
+}
+
+// ── Lots ─────────────────────────────────────────────────────────────────────
+// Comme sur Vinted : l'acheteur coche plusieurs articles du même vendeur, paie
+// une seule fois et un seul port, avec la réduction de lot du vendeur.
+export function LotModal({ vendeurId, depart, token, user, onClose, onLogin, onDone }) {
+  const toast = useToast()
+  const frais = useFrais()
+  const [vendeur, setVendeur] = useState(null)
+  const [erreurChargement, setErreurChargement] = useState(null)
+  const [choisis, setChoisis] = useState(() => new Set(depart ? [depart] : []))
+  const [etape, setEtape] = useState('choix')
+  const [mode, setMode] = useState(null)
+  const [message, setMessage] = useState('')
+  const [engagement, setEngagement] = useState(false)
+  const [adresse, setAdresse] = useState(ADRESSE_VIDE)
+  const [busy, setBusy] = useState(false)
+  const [redirection, setRedirection] = useState(false)
+  const [error, setError] = useState(null)
+  const [done, setDone] = useState(null)
+
+  useEffect(() => {
+    api(`/api/vendeurs/${vendeurId}`).then(setVendeur).catch((e) => setErreurChargement(e.message))
+  }, [vendeurId])
+  useEffect(() => {
+    if (!token) return
+    api('/api/adresse-livraison', { token }).then((a) => { if (a) setAdresse({ ...ADRESSE_VIDE, ...a }) }).catch(() => {})
+  }, [token])
+
+  // L'article d'où l'acheteur vient, en tête de liste.
+  const annonces = [...(vendeur?.annonces || [])].sort((x, y) => (y.id === depart) - (x.id === depart))
+  const selection = annonces.filter((a) => choisis.has(a.id))
+  const reductions = vendeur?.reductions_lot
+  const pct = reductionPour(reductions, selection.length)
+  // Modes de livraison acceptés pour tous les articles choisis.
+  const modesCommuns = (frais?.livraisons || []).filter((l) => selection.every((a) => (a.livraisons || []).includes(l.id)))
+  const modeValide = modesCommuns.some((l) => l.id === mode) ? mode : modesCommuns[0]?.id || null
+  const d = detailLot(selection.map((a) => a.prix), modeValide, frais, pct)
+  const aExpedier = modeValide && modeValide !== 'main_propre'
+  const prochainPalier = PALIERS_LOT.find((n) => n > selection.length && Number(reductions?.[n]) > pct)
+
+  function basculer(id) {
+    setChoisis((s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n })
+  }
+
+  async function commander(e) {
+    const bouton = e?.currentTarget
+    setBusy(true); setError(null)
+    try {
+      const r = await api('/api/lots', { token, method: 'POST', body: {
+        annonces: selection.map((a) => a.id), livraison: modeValide, message, engagement_video: engagement,
+        adresse: aExpedier ? adresse : undefined } })
+      onDone?.(selection.map((a) => a.id))
+      if (r.paiement === 'a_payer') {
+        setRedirection(true)
+        try { await payer(r.vente_id, token) } catch (e) { setError(`${e.message} Tu peux payer depuis ton espace, onglet Mes achats.`); setRedirection(false) }
+        return
+      }
+      confettisSur(bouton)
+      setDone(r.lot)
+      toast('Lot commandé')
+    } catch (e) { setError(e.message) } finally { setBusy(false) }
+  }
+
+  const titre = done ? 'Lot commandé' : etape === 'choix' ? `Acheter un lot${vendeur ? ` chez ${vendeur.pseudo}` : ''}` : 'Commander le lot'
+  return (
+    <Modal open onClose={onClose} title={titre} width="max-w-xl">
+      {erreurChargement ? <p className="text-down font-semibold">{erreurChargement}</p>
+      : !vendeur || !frais ? <div className="skeleton h-64" />
+      : !user ? (
+        <>
+          <p className="text-ink-soft mb-4">Connecte-toi pour réunir plusieurs articles dans un seul colis.</p>
+          <button onClick={onLogin} className="btn btn-primary w-full">Se connecter</button>
+        </>
+      ) : user.id === vendeur.id ? (
+        <p className="text-ink-soft">Ce sont tes annonces : tu ne peux pas les acheter.</p>
+      ) : done ? (
+        <div className="text-center">
+          <div className="pop w-14 h-14 rounded-full bg-up text-white mx-auto flex items-center justify-center text-2xl mb-3">✓</div>
+          <p className="text-ink-soft">
+            Tes {done.nb} articles sont réservés pour toi, pour un total de <strong className="text-ink">{euro(done.total)}</strong>.
+            {' '}<strong className="text-ink">{vendeur.pseudo}</strong> confirme chaque article puis les envoie dans un seul colis au centre PokeStars, qui les vérifie avant de te les expédier.
+            Tu suis ta commande dans ton espace, onglet Mes achats.
+          </p>
+          <button onClick={onClose} className="btn btn-ink w-full mt-5">Fermer</button>
+        </div>
+      ) : etape === 'choix' ? (
+        <div className="flex flex-col gap-4">
+          {reductionMax(reductions) > 0 ? (
+            <div className="rounded-2xl bg-screen px-4 py-3 text-sm">
+              <p className="font-bold">Réductions sur les lots</p>
+              <p className="text-ink-soft mt-0.5">
+                {PALIERS_LOT.filter((n) => Number(reductions?.[n]) > 0).map((n) => `${n} articles : -${reductions[n]} %`).join(' · ')}
+              </p>
+            </div>
+          ) : (
+            <p className="text-sm text-ink-soft">Un seul paiement et un seul port pour tous les articles choisis.</p>
+          )}
+          <ul className="flex flex-col gap-2 max-h-[45vh] overflow-y-auto -mx-1 px-1">
+            {annonces.map((a) => {
+              const coche = choisis.has(a.id)
+              return (
+                <li key={a.id}>
+                  <label className={`flex items-center gap-3 p-2.5 rounded-2xl border-2 cursor-pointer transition-colors ${coche ? 'border-ink bg-screen' : 'border-line hover:border-ink-soft'}`}>
+                    <input type="checkbox" checked={coche} onChange={() => basculer(a.id)} className="accent-ink w-4 h-4 shrink-0" />
+                    <ArticleImage src={a.photos?.[0] || a.image_url} nom={a.nom} alt="" categorie={a.categorie} className="w-11 h-14 rounded-lg bg-surface shrink-0" />
+                    <span className="flex-1 min-w-0">
+                      <span className="block font-semibold leading-snug truncate">{a.nom}</span>
+                      <span className="block text-xs text-ink-soft truncate">{[a.set_extension, a.etat, a.langue !== 'Français' && a.langue].filter(Boolean).join(', ')}</span>
+                    </span>
+                    <span className="font-bold tabular shrink-0">{euro(a.prix)}</span>
+                  </label>
+                </li>
+              )
+            })}
+          </ul>
+          {selection.length >= 2 && (
+            <dl className="grid grid-cols-[1fr_auto] gap-y-1.5 text-sm tabular rounded-2xl border border-line p-4">
+              <dt className="text-ink-soft">{selection.length} articles</dt><dd className="text-right">{euro(d.sousTotal)}</dd>
+              {d.reduction > 0 && <><dt className="text-up font-semibold">Réduction lot (-{pct} %)</dt><dd className="text-right text-up font-semibold">-{euro(d.reduction)}</dd></>}
+              <dt className="text-ink-soft">Livraison (un seul colis)</dt><dd className="text-right">{modesCommuns.length ? `dès ${euro(Math.min(...modesCommuns.map((l) => l.prix)))}` : '—'}</dd>
+            </dl>
+          )}
+          {prochainPalier && selection.length >= 1 && (
+            <p className="text-sm font-semibold text-up">Ajoute {prochainPalier - selection.length} article{prochainPalier - selection.length > 1 ? 's' : ''} pour profiter de -{reductions[prochainPalier]} %.</p>
+          )}
+          {selection.length >= 2 && !modesCommuns.length && (
+            <p className="text-sm text-down font-semibold">Ces articles n'ont aucun mode de livraison en commun : retires-en un.</p>
+          )}
+          <button onClick={() => setEtape('commande')} disabled={selection.length < 2 || !modesCommuns.length} className="btn btn-primary w-full">
+            {selection.length < 2 ? 'Choisis au moins 2 articles' : `Continuer avec ${selection.length} articles`}
+          </button>
+        </div>
+      ) : (
+        <div className="flex flex-col gap-4">
+          <button type="button" onClick={() => setEtape('choix')} className="text-sm font-semibold underline underline-offset-2 self-start cursor-pointer">
+            ‹ Modifier le lot ({selection.length} articles)
+          </button>
+          <ChoixLivraison annonce={{ livraisons: modesCommuns.map((l) => l.id) }} frais={frais} value={modeValide} onChange={setMode} />
+          {aExpedier && <AdresseLivraison value={adresse} onChange={setAdresse} relais={modeValide === 'point_relais'} />}
+          <dl className="grid grid-cols-[1fr_auto] gap-y-1.5 text-sm tabular rounded-2xl border border-line p-4">
+            <dt className="text-ink-soft">{selection.length} articles</dt><dd className="text-right">{euro(d.sousTotal)}</dd>
+            {d.reduction > 0 && <><dt className="text-up font-semibold">Réduction lot (-{pct} %)</dt><dd className="text-right text-up font-semibold">-{euro(d.reduction)}</dd></>}
+            <dt className="text-ink-soft">Livraison{d.livraison ? `, ${d.livraison.label.toLowerCase()}` : ''}</dt><dd className="text-right">{d.port ? euro(d.port) : 'Gratuit'}</dd>
+            <dt className="text-ink-soft">Protection acheteur</dt><dd className="text-right">{euro(d.commission)}</dd>
+            <dt className="font-bold pt-2 border-t border-line">Total</dt><dd className="text-right font-display font-extrabold text-lg pt-1.5 border-t border-line">{euro(d.total)}</dd>
+          </dl>
+          <div>
+            <label className="block text-sm font-semibold mb-1.5" htmlFor="lot-msg">Message au vendeur <span className="font-normal text-ink-soft">(facultatif)</span></label>
+            <textarea id="lot-msg" className="field resize-none" rows={2} value={message} onChange={(e) => setMessage(e.target.value)} />
+          </div>
+          {error && <p className="text-down text-sm font-semibold">{error}</p>}
+          <EngagementVideo action="acheter" checked={engagement} onChange={setEngagement} />
+          <button onClick={commander} disabled={busy || !modeValide || !engagement || (aExpedier && !adresseComplete(adresse))} className="btn btn-primary w-full">
+            {redirection ? 'Redirection vers le paiement sécurisé…' : busy ? 'Réservation…' : `Commander le lot pour ${euro(d.total)}`}
+          </button>
+          <p className="text-xs text-ink-soft text-center">Un seul paiement, bloqué chez PokeStars jusqu'à la réception. Si un article n'est pas conforme, tu es remboursé de sa part.</p>
+        </div>
+      )}
+    </Modal>
   )
 }

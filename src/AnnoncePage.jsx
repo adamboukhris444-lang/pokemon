@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { api, euro, Holo, CatChip, Sparkline, Empty, pseudoOf, Modal, useToast } from './ui.jsx'
-import { AnnonceCard, ArticleImage, BuyModal, STATUT_ANNONCE, useFrais, detailPrix, Recapitulatif, Vitrine, CoeurFavori } from './market.jsx'
+import { AnnonceCard, ArticleImage, BuyModal, LotModal, reductionMax, STATUT_ANNONCE, useFrais, detailPrix, Recapitulatif, Vitrine, CoeurFavori } from './market.jsx'
 import { TiroirConversation } from './Messagerie.jsx'
 import { photoProduit } from './CataloguePage.jsx'
 import { urlPhoto } from './PhotosAnnonce.jsx'
@@ -132,6 +132,7 @@ export default function AnnoncePage({ id, user, token, onLogin, onRetour }) {
     if (a?.nom) document.title = `${a.nom}${a.set_extension && !a.nom.toLowerCase().includes(a.set_extension.toLowerCase()) ? ` (${a.set_extension})` : ''} | PokeStars`
   }, [a?.nom, a?.set_extension])
   const [achat, setAchat] = useState(false)
+  const [lot, setLot] = useState(false)
   const [mode, setMode] = useState(null)
   const [discussion, setDiscussion] = useState(null)   // { id, offre } : tiroir ouvert
   const [ouverture, setOuverture] = useState(false)
@@ -261,6 +262,21 @@ export default function AnnoncePage({ id, user, token, onLogin, onRetour }) {
                   <button onClick={() => ecrire(true)} disabled={ouverture} className="btn">Faire une offre</button>
                   <button onClick={() => ecrire(false)} disabled={ouverture} className="btn">Écrire au vendeur</button>
                 </div>
+                {a.autres?.length > 0 && (
+                  <button type="button" onClick={() => (user ? setLot(true) : onLogin())}
+                    className="mt-3 w-full flex items-center gap-3 px-3.5 py-3 rounded-xl border-2 border-dashed border-line hover:border-ink transition-colors text-left cursor-pointer">
+                    <span aria-hidden className="text-2xl">📦</span>
+                    <span className="flex-1 min-w-0">
+                      <span className="block text-sm font-bold">
+                        Acheter un lot{reductionMax(v.reductions_lot) > 0 ? `, jusqu'à -${reductionMax(v.reductions_lot)} %` : ''}
+                      </span>
+                      <span className="block text-xs text-ink-soft">
+                        Ajoute d'autres articles de {pseudoOf(v)} ({a.autres.length}{a.autres.length >= 8 ? '+' : ''} en vente) : un seul paiement, un seul port.
+                      </span>
+                    </span>
+                    <span aria-hidden className="text-ink-soft">›</span>
+                  </button>
+                )}
                 <p className="text-xs text-ink-soft mt-3">
                   La protection acheteur ({euro(frais?.commission.fixe ?? 0.7)} + {Math.round((frais?.commission.taux ?? 0.05) * 100)} % du prix) couvre le
                   remboursement si l'article n'arrive pas ou ne correspond pas à l'annonce.
@@ -372,6 +388,12 @@ export default function AnnoncePage({ id, user, token, onLogin, onRetour }) {
       {discussion && (
         <TiroirConversation id={discussion.id} token={token} user={user} offreAuDepart={discussion.offre}
           onFermer={() => setDiscussion(null)} />
+      )}
+
+      {lot && (
+        <LotModal vendeurId={a.user_id} depart={a.id} token={token} user={user} onLogin={onLogin}
+          onClose={() => setLot(false)}
+          onDone={(ids) => { if (ids.includes(a.id)) setA((x) => ({ ...x, statut: 'reservee' })) }} />
       )}
 
       {achat && (

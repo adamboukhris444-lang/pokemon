@@ -283,7 +283,8 @@ export function AlertesPanel({ token, onVu, initial = '' }) {
 }
 
 // Raccourci depuis la recherche de la marketplace.
-export function BoutonAlerte({ token, terme, onLogin }) {
+// `criteres` (facultatif) : extension, prix maximum et langue repris des filtres.
+export function BoutonAlerte({ token, terme, onLogin, criteres = {} }) {
   const toast = useToast()
   const [fait, setFait] = useState(null)
   if (terme.trim().length < 3) return null
@@ -291,7 +292,7 @@ export function BoutonAlerte({ token, terme, onLogin }) {
   return (
     <button className="btn btn-sm" onClick={async () => {
       if (!token) return onLogin?.()
-      try { await api('/api/recherches', { token, method: 'POST', body: { terme } }); setFait(terme); toast(`Alerte créée pour « ${terme} »`) }
+      try { await api('/api/recherches', { token, method: 'POST', body: { terme, ...criteres } }); setFait(terme); toast(`Alerte créée pour « ${terme} »`) }
       catch (e) { toast(e.message, 'error') }
     }}>🔔 M'alerter des nouvelles annonces « {terme.trim()} »</button>
   )
