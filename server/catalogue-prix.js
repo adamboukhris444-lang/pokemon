@@ -515,15 +515,34 @@ const nommeUnAutre = (titre, noms, propres) => {
 }
 
 // Ventes d'un produit générique : celles qui nomment un autre produit de sa
-// catégorie sont écartées (voir nommeUnAutre).
+// catégorie sont écartées (voir nommeUnAutre). Les extensions connues par les
+// autres produits du catalogue comptent aussi : « ETB … Écarlate & Violet Fable
+// Nébuleuse » n'est pas l'ETB Écarlate et Violet, même sans ETB Fable Nébuleuse
+// au catalogue. Seules les catégories nommées d'après une extension servent
+// (pas les Pokébox, coffrets ou duo packs, nommés d'après un Pokémon).
+const CATEGORIES_EXTENSION = ['Booster', 'Bundle', 'Display', 'Demi-Display', 'Display Bundle', 'ETB', 'Kit AP', 'Mini Tin', 'Mini Tin seule']
 async function filtreGenerique(nom) {
   const categorie = nom.split(' — ')[0]
   const { rows } = await pool.query(
-    `SELECT nom FROM referentiel WHERE nom LIKE $1 UNION SELECT DISTINCT nom FROM produit_releve WHERE nom LIKE $1`,
-    [`${categorie} — %`]).catch(() => ({ rows: [] }))
-  const autres = rows.map((r) => r.nom).filter((n) => n !== nom)
+    `SELECT nom FROM referentiel WHERE nom LIKE $1 OR categorie = ANY($2)
+     UNION SELECT DISTINCT nom FROM produit_releve WHERE nom LIKE $1`,
+    [`${categorie} — %`, CATEGORIES_EXTENSION]).catch(() => ({ rows: [] }))
+  const memeCategorie = (n) => n.startsWith(`${categorie} — `)
+  const autres = rows.map((r) => r.nom).filter((n) => n !== nom && memeCategorie(n))
   const propres = new Set(motsDe(nom))
-  return (v) => !nommeUnAutre(v.titre, autres, propres)
+  // Extensions vues dans les autres catégories : tous leurs mots distinctifs
+  // doivent figurer dans le titre (« fable » et « nébuleuse »), pour ne pas
+  // écarter une ETB « Rouge Koraidon » à cause d'« EX Rouge Feu & Vert Feuille ».
+  const extensions = [...new Set(rows.map((r) => r.nom).filter((n) => !memeCategorie(n))
+    .map((n) => `${categorie} — ${n.split(' — ').slice(1).join(' — ')}`))]
+    .filter((n) => !generique(n))
+    .map((n) => motsDe(n).filter((x) => !propres.has(x) && distinctif(x)))
+    .filter((mots) => mots.length)
+  const citeUneExtension = (titre) => {
+    const t = new Set(norm(titre).split(' '))
+    return extensions.some((mots) => mots.every((x) => t.has(x)))
+  }
+  return (v) => !nommeUnAutre(v.titre, autres, propres) && !citeUneExtension(v.titre)
 }
 
 export function attribuerVentes(ventes, noms) {
