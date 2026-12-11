@@ -14,6 +14,37 @@ function Bloc({ titre, children }) {
   )
 }
 
+// Membres bloqués depuis la messagerie, avec de quoi les débloquer.
+function MembresBloques({ token }) {
+  const toast = useToast()
+  const [liste, setListe] = useState(null)
+  useEffect(() => { api('/api/blocages', { token }).then(setListe).catch(() => setListe([])) }, [token])
+  async function debloquer(m) {
+    try {
+      await api(`/api/membres/${m.id}/bloquer`, { token, method: 'DELETE' })
+      setListe((l) => l.filter((x) => x.id !== m.id))
+      toast(`${m.pseudo || 'Membre'} débloqué`)
+    } catch (e) { toast(e.message, 'error') }
+  }
+  return (
+    <Bloc titre="Membres bloqués">
+      {!liste ? <p className="text-sm text-ink-soft">Chargement…</p>
+        : liste.length === 0 ? <p className="text-sm text-ink-soft">Personne. Tu peux bloquer un membre depuis une conversation : vous ne pourrez plus vous écrire, ni faire d'offre ou d'achat entre vous.</p>
+          : (
+            <ul className="flex flex-col divide-y divide-line">
+              {liste.map((m) => (
+                <li key={m.id} className="flex items-center justify-between gap-3 py-2.5">
+                  <span className="text-sm"><strong>{m.pseudo || 'Membre'}</strong>
+                    <span className="text-ink-soft">, bloqué le {new Date(m.created_at).toLocaleDateString('fr-FR')}</span></span>
+                  <button className="btn btn-sm" onClick={() => debloquer(m)}>Débloquer</button>
+                </li>
+              ))}
+            </ul>
+          )}
+    </Bloc>
+  )
+}
+
 export default function ComptePage({ token, onLogin, onLogout }) {
   const toast = useToast()
   const [c, setC] = useState(null)
@@ -80,7 +111,7 @@ export default function ComptePage({ token, onLogin, onLogout }) {
             <input type="checkbox" className="accent-ink w-4 h-4 mt-1" checked={c.notif_email} disabled={busy}
               onChange={(e) => { const v = e.target.checked; action(async () => { await api('/api/compte', { token, method: 'PATCH', body: { notif_email: v } }); setC({ ...c, notif_email: v }) }, 'Préférence enregistrée') }} />
             <span><span className="font-semibold">Suivi de mes achats et ventes par e-mail</span>
-              <span className="block text-sm text-ink-soft">Paiement reçu, vente confirmée, colis expédié, rappels de délai… Les mêmes informations restent dans la messagerie.</span></span>
+              <span className="block text-sm text-ink-soft">Messages et offres reçus, paiement reçu, vente confirmée, colis expédié, rappels de délai, nouvelles annonces pour tes alertes… Les mêmes informations restent sur le site.</span></span>
           </label>
         </Bloc>
 
@@ -93,6 +124,8 @@ export default function ComptePage({ token, onLogin, onLogout }) {
             </div>
           ) : <p className="text-sm text-ink-soft">Aucune. Elle est enregistrée à ton premier achat pour ne pas la ressaisir.</p>}
         </Bloc>
+
+        <MembresBloques token={token} />
 
         <Bloc titre="Mes données">
           <p className="text-sm text-ink-soft mb-3">Télécharge en un fichier tout ce que PokeStars conserve sur toi : compte, collection, annonces, achats, ventes, messages, avis. <a className="underline" href="/legal/confidentialite">Politique de confidentialité</a></p>

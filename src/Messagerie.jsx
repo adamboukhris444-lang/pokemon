@@ -135,6 +135,7 @@ export function Conversation({ id, token, user, enTete = true, offreAuDepart = f
   const [occupe, setOccupe] = useState(false)
   const [composeur, setComposeur] = useState(offreAuDepart ? 'offre' : null)
   const [achat, setAchat] = useState(null)
+  const [confirmerBlocage, setConfirmerBlocage] = useState(false)
   const fil = useRef(null)
   const dernierId = useRef(null)
 
@@ -179,6 +180,12 @@ export function Conversation({ id, token, user, enTete = true, offreAuDepart = f
   const repondre = (o, act) => action(() => api(`/api/offres/${o.id}/repondre`, { token, method: 'POST', body: { action: act } }),
     act === 'accepter' ? 'Offre acceptée' : 'Offre refusée')
   const annulerOffre = (o) => action(() => api(`/api/offres/${o.id}/annuler`, { token, method: 'POST' }), 'Offre retirée')
+  const idAutre = () => (conv.vendeur_id === user?.id ? conv.acheteur_id : conv.vendeur_id)
+  const bloquer = () => action(async () => {
+    await api(`/api/membres/${idAutre()}/bloquer`, { token, method: 'POST' })
+    setConfirmerBlocage(false); setComposeur(null)
+  }, 'Membre bloqué')
+  const debloquer = () => action(() => api(`/api/membres/${idAutre()}/bloquer`, { token, method: 'DELETE' }), 'Membre débloqué')
 
   if (erreur && !conv) return <Empty title="Conversation indisponible">{erreur}</Empty>
   if (!conv) return <div className="p-6 grid gap-3"><div className="skeleton h-16" /><div className="skeleton h-24 w-2/3" /><div className="skeleton h-12 w-1/2 ml-auto" /></div>
@@ -190,7 +197,7 @@ export function Conversation({ id, token, user, enTete = true, offreAuDepart = f
   const enAttente = conv.offres.find((o) => o.statut === 'en_attente')
   const enVente = conv.annonce_statut === 'active'
   // Une seule offre active : la dernière reçue en attente ouvre la contre-offre.
-  const peutProposer = enVente && !(enAttente && enAttente.auteur_id === moi)
+  const peutProposer = enVente && !conv.bloque && !(enAttente && enAttente.auteur_id === moi)
 
   return (
     <div className="flex flex-col h-full min-h-0">
@@ -244,7 +251,16 @@ export function Conversation({ id, token, user, enTete = true, offreAuDepart = f
         })}
       </div>
 
-      {composeur ? (
+      {conv.bloque ? (
+        <div className="border-t border-line p-4 flex flex-wrap items-center justify-between gap-3 bg-surface-2">
+          <p className="text-sm">
+            {conv.bloque_par_moi
+              ? <>Tu as bloqué <strong>{autre}</strong> : vous ne pouvez plus vous écrire, ni faire d'offre ou d'achat entre vous.</>
+              : 'Tu ne peux plus échanger avec ce membre.'}
+          </p>
+          {conv.bloque_par_moi && <button type="button" onClick={debloquer} disabled={occupe} className="btn btn-sm">Débloquer</button>}
+        </div>
+      ) : composeur ? (
         <ComposeurOffre conv={conv} occupe={occupe} contre={composeur === 'contre' || jeVends}
           onEnvoyer={envoyerOffre} onFermer={() => setComposeur(null)} />
       ) : (
@@ -261,6 +277,22 @@ export function Conversation({ id, token, user, enTete = true, offreAuDepart = f
             placeholder={`Écris à ${autre}…`} className="field flex-1 resize-none max-h-32 py-2.5" />
           <button disabled={!texte.trim() || occupe} className="btn btn-primary shrink-0" aria-label="Envoyer le message">Envoyer</button>
         </form>
+      )}
+
+      {!conv.bloque && (
+        <div className="px-4 pb-3 flex flex-wrap items-center justify-end gap-2 text-xs">
+          {confirmerBlocage ? (
+            <>
+              <span className="text-ink-soft">Bloquer {autre} ? Vous ne pourrez plus vous écrire, ni faire d'offre ou d'achat entre vous.</span>
+              <button type="button" onClick={() => setConfirmerBlocage(false)} className="btn btn-sm btn-ghost">Annuler</button>
+              <button type="button" onClick={bloquer} disabled={occupe} className="btn btn-sm btn-danger">Bloquer</button>
+            </>
+          ) : (
+            <button type="button" onClick={() => setConfirmerBlocage(true)} className="text-ink-soft underline underline-offset-2 hover:text-ink cursor-pointer">
+              Bloquer {autre}
+            </button>
+          )}
+        </div>
       )}
 
       {achat && (

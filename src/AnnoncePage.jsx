@@ -172,7 +172,7 @@ export default function AnnoncePage({ id, user, token, onLogin, onRetour }) {
   const v = a.vendeur || {}
   const moi = user?.id === a.user_id
   const absent = a.vendeur_en_vacances && !moi
-  const dispo = a.statut === 'active' && !absent
+  const dispo = a.statut === 'active' && !absent && !a.bloque
   const modes = (frais?.livraisons || []).filter((l) => (a.livraisons || []).includes(l.id))
   const d = detailPrix(a.prix, mode, frais)
   const ecart = a.cours ? (a.prix - a.cours.dernier) / a.cours.dernier : null
@@ -241,7 +241,12 @@ export default function AnnoncePage({ id, user, token, onLogin, onRetour }) {
             </button>
             <VentesConclues open={voirVentes} onClose={() => setVoirVentes(false)} ventes={ventesConclues || []} nom={a.nom} langue={a.langue} />
 
-            {absent && a.statut === 'active' && (
+            {a.bloque && !moi && a.statut === 'active' && (
+              <p className="mt-5 rounded-2xl bg-screen px-4 py-3 text-sm">
+                Tu ne peux pas acheter cet article ni écrire à ce vendeur : l'un de vous a bloqué l'autre.
+              </p>
+            )}
+            {absent && !a.bloque && a.statut === 'active' && (
               <p className="mt-5 rounded-2xl bg-screen px-4 py-3 text-sm">
                 🏖️ <strong>{pseudoOf(v)} est en vacances</strong>
                 {a.vendeur_retour ? ` jusqu'au ${new Date(`${a.vendeur_retour}T12:00:00`).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' })}` : ''}.
@@ -313,7 +318,7 @@ export default function AnnoncePage({ id, user, token, onLogin, onRetour }) {
                 )}
               </>
             )}
-            {!dispo && !moi && !(absent && a.statut === 'active') && <p className="mt-4 text-sm font-semibold">Cet article n'est plus disponible.</p>}
+            {!dispo && !moi && !((absent || a.bloque) && a.statut === 'active') && <p className="mt-4 text-sm font-semibold">Cet article n'est plus disponible.</p>}
             {!moi && <SignalerAnnonce annonceId={a.id} token={token} user={user} onLogin={onLogin} />}
           </div>
 

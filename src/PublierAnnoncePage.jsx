@@ -5,14 +5,14 @@ import PhotosAnnonce from './PhotosAnnonce.jsx'
 import { EngagementVideo } from './SecuritePage.jsx'
 import { DemandeProduit } from './Confiance.jsx'
 
-const ETAT_OPTIONS = ['Neuf scellé', 'Near Mint', 'Excellent', 'Bon état', 'Joué', 'Abîmé', 'Gradée']
-const CATEGORIES = ['Carte', 'Booster', 'ETB', 'Display', 'Coffret', 'Tin', 'Bundle', 'Accessoire']
+export const ETAT_OPTIONS = ['Neuf scellé', 'Near Mint', 'Excellent', 'Bon état', 'Joué', 'Abîmé', 'Gradée']
+export const CATEGORIES = ['Carte', 'Booster', 'ETB', 'Display', 'Coffret', 'Tin', 'Bundle', 'Accessoire']
 // Catégorie d'un produit scellé d'après son nom (« ETB — Nuit Noire », « Display 151 »…).
 const categorieDuNom = (nom) => {
   const t = String(nom || '').trim()
   return CATEGORIES.find((c) => c !== 'Carte' && t.toLowerCase().startsWith(c.toLowerCase()) && !/\p{L}/u.test(t[c.length] || '')) || null
 }
-const LANGUES = ['Français', 'Anglais', 'Japonais', 'Allemand', 'Italien', 'Espagnol', 'Coréen', 'Chinois']
+export const LANGUES = ['Français', 'Anglais', 'Japonais', 'Allemand', 'Italien', 'Espagnol', 'Coréen', 'Chinois']
 
 function Field({ label, hint, htmlFor, children }) {
   return (

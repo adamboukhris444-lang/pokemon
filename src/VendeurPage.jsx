@@ -3,6 +3,7 @@ import { api, euro, CountUp, Empty, useToast, pseudoOf, confettis, Modal } from 
 import { AnnonceCard, ArticleImage, PALIERS_LOT } from './market.jsx'
 import { EngagementVideo } from './SecuritePage.jsx'
 import SuiviColis from './SuiviColis.jsx'
+import ModifierAnnonce from './ModifierAnnonce.jsx'
 import { BadgePaiement, SuiteAchat, SuiteVente, AlertesPanel, NoteVendeur, CompteStripe, useRetourStripe, allerPayer } from './Confiance.jsx'
 
 const STATUT_VENTE = {
@@ -300,10 +301,9 @@ export default function VendeurPage({ user, token, vendeur, onVendeurChange, onP
     } catch (e) { toast(e.message, 'error') }
   }
 
-  // Fenêtres du site (et non celles du navigateur) pour supprimer et changer le prix.
+  // Fenêtres du site (et non celles du navigateur) pour supprimer et modifier une annonce.
   const [aSupprimer, setASupprimer] = useState(null)
-  const [aRepricer, setARepricer] = useState(null)
-  const [nouveauPrix, setNouveauPrix] = useState('')
+  const [aModifier, setAModifier] = useState(null)
 
   async function supprimer(a) {
     setASupprimer(null)
@@ -314,15 +314,6 @@ export default function VendeurPage({ user, token, vendeur, onVendeurChange, onP
     } catch (e) { toast(e.message, 'error') }
   }
 
-  function ouvrirPrix(a) { setARepricer(a); setNouveauPrix(Number(a.prix).toFixed(2).replace('.', ',')) }
-  function changerPrix(e) {
-    e.preventDefault()
-    const prix = Number(String(nouveauPrix).replace(',', '.'))
-    if (!(prix > 0)) return toast('Indique un prix supérieur à 0 €.', 'error')
-    const a = aRepricer
-    setARepricer(null)
-    patchAnnonce(a, { prix }, 'Prix mis à jour')
-  }
 
   if (!user) return null
   if (!vendeur) return <div className="py-10"><div className="skeleton h-72" /></div>
@@ -426,10 +417,13 @@ export default function VendeurPage({ user, token, vendeur, onVendeurChange, onP
               <AnnonceCard key={a.id} a={{ ...a, pseudo: null }} index={i} showStatut footer={
                 <div className="flex gap-2 flex-wrap pt-2 border-t border-line mt-1">
                   {a.statut === 'active' && <>
-                    <button onClick={() => ouvrirPrix(a)} className="btn btn-sm flex-1">Changer le prix</button>
+                    <button onClick={() => setAModifier(a)} className="btn btn-sm flex-1">Modifier</button>
                     <button onClick={() => patchAnnonce(a, { statut: 'retiree' }, 'Annonce retirée de la vente')} className="btn btn-sm btn-ghost">Retirer</button>
                   </>}
-                  {a.statut === 'retiree' && <button onClick={() => patchAnnonce(a, { statut: 'active' }, 'Annonce remise en vente')} className="btn btn-sm flex-1">Remettre en vente</button>}
+                  {a.statut === 'retiree' && <>
+                    <button onClick={() => patchAnnonce(a, { statut: 'active' }, 'Annonce remise en vente')} className="btn btn-sm flex-1">Remettre en vente</button>
+                    <button onClick={() => setAModifier(a)} className="btn btn-sm">Modifier</button>
+                  </>}
                   {a.statut === 'reservee' && <button onClick={() => setTab('commandes')} className="btn btn-sm btn-primary flex-1">Répondre à la commande</button>}
                   {a.statut !== 'reservee' && a.statut !== 'vendue' && <button onClick={() => setASupprimer(a)} className="btn btn-sm btn-danger">Supprimer</button>}
                 </div>
@@ -470,23 +464,8 @@ export default function VendeurPage({ user, token, vendeur, onVendeurChange, onP
         )}
       </Modal>
 
-      <Modal open={!!aRepricer} onClose={() => setARepricer(null)} title="Changer le prix">
-        {aRepricer && (
-          <form onSubmit={changerPrix}>
-            <p className="text-ink-soft mb-4">{aRepricer.nom}, actuellement à <strong className="text-ink tabular">{euro(aRepricer.prix)}</strong>.</p>
-            <label htmlFor="nouveau-prix" className="block text-sm font-semibold mb-1.5">Nouveau prix</label>
-            <div className="relative">
-              <input id="nouveau-prix" autoFocus inputMode="decimal" value={nouveauPrix} onChange={(e) => setNouveauPrix(e.target.value)}
-                className="field text-2xl font-display font-bold tabular pr-10" />
-              <span className="absolute right-4 top-1/2 -translate-y-1/2 font-bold text-ink-soft">€</span>
-            </div>
-            <div className="flex gap-3 justify-end mt-6">
-              <button type="button" onClick={() => setARepricer(null)} className="btn">Annuler</button>
-              <button type="submit" className="btn btn-primary">Enregistrer le prix</button>
-            </div>
-          </form>
-        )}
-      </Modal>
+      <ModifierAnnonce annonce={aModifier} token={token} onClose={() => setAModifier(null)}
+        onSaved={(upd) => { setAnnonces((list) => list.map((x) => (x.id === upd.id ? { ...x, ...upd } : x))); setAModifier(null); onVendeurChange() }} />
     </div>
   )
 }

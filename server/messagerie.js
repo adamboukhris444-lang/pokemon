@@ -131,6 +131,49 @@ export async function prevenirDestinataire(conversationId, auteurId, { sujet, te
 
 const euroTexte = (n) => `${Number(n).toFixed(2).replace('.', ',')} €`
 
+// ── Blocage ──────────────────────────────────────────────────────────────────
+
+// Vrai si l'un des deux membres a bloqué l'autre. `db` : pool ou transaction.
+export async function blocageEntre(db, a, b) {
+  const { rows } = await db.query(
+    `SELECT 1 FROM blocage WHERE (user_id = $1 AND bloque_id = $2) OR (user_id = $2 AND bloque_id = $1) LIMIT 1`, [a, b])
+  return rows.length > 0
+}
+export const MSG_BLOCAGE = 'Tu ne peux plus échanger avec ce membre.'
+
+messagerieRouter.get('/api/blocages', authMiddleware, async (req, res) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT b.bloque_id AS id, u.pseudo, b.created_at FROM blocage b JOIN user_account u ON u.id = b.bloque_id
+       WHERE b.user_id = $1 ORDER BY b.created_at DESC`, [req.user.id])
+    res.json(rows)
+  } catch (err) { fail(res, err, 'Impossible de charger les membres bloqués.') }
+})
+
+messagerieRouter.post('/api/membres/:id/bloquer', authMiddleware, async (req, res) => {
+  try {
+    const id = Number(req.params.id)
+    if (!Number.isInteger(id)) throw new HttpError(404, 'Membre introuvable.')
+    if (id === req.user.id) throw new HttpError(400, 'Tu ne peux pas te bloquer toi-même.')
+    const { rows: [u] } = await pool.query('SELECT id FROM user_account WHERE id = $1', [id])
+    if (!u) throw new HttpError(404, 'Membre introuvable.')
+    await pool.query(`INSERT INTO blocage (user_id, bloque_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, [req.user.id, id])
+    // Ses offres en attente avec ce membre tombent : elles ne pourront plus aboutir.
+    await pool.query(
+      `UPDATE offre o SET statut = 'annulee', repondue_at = now() FROM conversation c
+       WHERE c.id = o.conversation_id AND o.statut IN ('en_attente', 'acceptee')
+         AND ((c.acheteur_id = $1 AND c.vendeur_id = $2) OR (c.acheteur_id = $2 AND c.vendeur_id = $1))`, [req.user.id, id])
+    res.json({ ok: true })
+  } catch (err) { fail(res, err, 'Impossible de bloquer ce membre.') }
+})
+
+messagerieRouter.delete('/api/membres/:id/bloquer', authMiddleware, async (req, res) => {
+  try {
+    await pool.query('DELETE FROM blocage WHERE user_id = $1 AND bloque_id = $2', [req.user.id, Number(req.params.id) || 0])
+    res.json({ ok: true })
+  } catch (err) { fail(res, err, 'Impossible de débloquer ce membre.') }
+})
+
 // Offre acceptée encore utilisable par cet acheteur pour cette annonce.
 export async function offreValable(db, offreId, annonceId, acheteurId) {
   const { rows: [o] } = await db.query(
@@ -187,6 +230,7 @@ messagerieRouter.post('/api/annonces/:id/conversation', authMiddleware, async (r
     const { rows: [a] } = await pool.query('SELECT id, user_id, statut FROM annonce WHERE id = $1', [req.params.id])
     if (!a) throw new HttpError(404, 'Cette annonce n\'existe plus.')
     if (a.user_id === req.user.id) throw new HttpError(400, 'C\'est ton annonce : les acheteurs t\'écriront ici.')
+    if (await blocageEntre(pool, a.user_id, req.user.id)) throw new HttpError(403, MSG_BLOCAGE)
     const { rows: [c] } = await pool.query(
       `INSERT INTO conversation (annonce_id, acheteur_id, vendeur_id) VALUES ($1, $2, $3)
        ON CONFLICT (annonce_id, acheteur_id) DO UPDATE SET annonce_id = EXCLUDED.annonce_id RETURNING id`,
@@ -218,7 +262,12 @@ messagerieRouter.get('/api/conversations/:id', authMiddleware, async (req, res) 
         `SELECT *, (statut = 'acceptee' AND repondue_at > now() - interval '${OFFRE_VALIDITE_H} hours') AS utilisable
          FROM offre WHERE conversation_id = $1 ORDER BY created_at`, [req.params.id]),
     ])
-    res.json({ ...conv.rows[0], messages: messages.rows, offres: offres.rows, offre_min: OFFRE_MIN, offre_validite_h: OFFRE_VALIDITE_H })
+    const conv0 = conv.rows[0]
+    const { rows: [bl] } = await pool.query(
+      `SELECT EXISTS (SELECT 1 FROM blocage WHERE user_id = $1 AND bloque_id = $2) AS par_moi,
+              EXISTS (SELECT 1 FROM blocage WHERE user_id = $2 AND bloque_id = $1) AS par_lui`,
+      [req.user.id, conv0.acheteur_id === req.user.id ? conv0.vendeur_id : conv0.acheteur_id])
+    res.json({ ...conv0, bloque_par_moi: bl.par_moi, bloque: bl.par_moi || bl.par_lui, messages: messages.rows, offres: offres.rows, offre_min: OFFRE_MIN, offre_validite_h: OFFRE_VALIDITE_H })
   } catch (err) { fail(res, err, 'Impossible de charger la conversation.') }
 })
 
@@ -227,6 +276,7 @@ messagerieRouter.post('/api/conversations/:id/messages', authMiddleware, async (
   try {
     const c = await conversationDe(req.params.id, req.user.id)
     if (!contenu) throw new HttpError(400, 'Écris un message avant d\'envoyer.')
+    if (await blocageEntre(pool, c.acheteur_id, c.vendeur_id)) throw new HttpError(403, MSG_BLOCAGE)
     const { rows: [m] } = await pool.query(
       `INSERT INTO message (conversation_id, auteur_id, type, contenu) VALUES ($1, $2, 'texte', $3) RETURNING *`,
       [c.id, req.user.id, contenu])
@@ -261,6 +311,7 @@ messagerieRouter.post('/api/conversations/:id/offres', authMiddleware, async (re
          WHERE c.id = $1 AND (c.acheteur_id = $2 OR c.vendeur_id = $2) FOR UPDATE OF c`, [req.params.id, req.user.id])
       if (!c) throw new HttpError(404, 'Conversation introuvable.')
       if (c.annonce_statut !== 'active') throw new HttpError(409, 'Cette annonce n\'est plus en vente.')
+      if (await blocageEntre(db, c.acheteur_id, c.vendeur_id)) throw new HttpError(403, MSG_BLOCAGE)
       if (c.vendeur_absent) throw new HttpError(409, 'Le vendeur est en vacances : les offres reprendront à son retour.')
       const prix = Number(c.prix)
       if (!(montant > 0)) throw new HttpError(400, 'Indique un montant.')
@@ -298,6 +349,7 @@ messagerieRouter.post('/api/offres/:id/repondre', authMiddleware, async (req, re
          WHERE o.id = $1 AND (c.acheteur_id = $2 OR c.vendeur_id = $2) FOR UPDATE OF o`, [req.params.id, req.user.id])
       if (!o) throw new HttpError(404, 'Offre introuvable.')
       if (o.auteur_id === req.user.id) throw new HttpError(400, 'Tu ne peux pas répondre à ta propre offre.')
+      if (await blocageEntre(db, o.acheteur_id, o.vendeur_id)) throw new HttpError(403, MSG_BLOCAGE)
       if (o.statut !== 'en_attente') throw new HttpError(409, 'Cette offre a déjà reçu une réponse.')
       if (action === 'accepter' && o.annonce_statut !== 'active') throw new HttpError(409, 'Cette annonce n\'est plus en vente.')
       const statut = action === 'accepter' ? 'acceptee' : 'refusee'

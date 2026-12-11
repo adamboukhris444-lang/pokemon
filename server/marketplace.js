@@ -15,7 +15,7 @@ import { authMiddleware, verifyToken } from './auth.js'
 import { recomputeItem, StockInsuffisant } from './recompute.js'
 import { LIVRAISONS, LIVRAISONS_PAR_DEFAUT, COMMISSION, detailPrix, detailLot, reductionPour, reductionsValides, MAX_ARTICLES_LOT } from './frais.js'
 import { calculerIndice, variationsProduit } from './indice.js'
-import { messageSysteme, offreValable } from './messagerie.js'
+import { messageSysteme, offreValable, blocageEntre, MSG_BLOCAGE } from './messagerie.js'
 import { photosValides, MAX_PHOTOS } from './photos.js'
 import { STRIPE_ACTIF, solderSessionAvantAnnulation } from './stripe.js'
 import { REPUTATION_SQL, plafondVendeur, nbAlertesNouvelles, VENTES_POUR_LEVER_PLAFOND, JOURS_CONFIRMATION, JOURS_ENVOI } from './confiance.js'
@@ -98,6 +98,15 @@ export async function ensureMarketTables() {
     -- plus jusqu'à son retour (date facultative, incluse).
     ALTER TABLE user_account ADD COLUMN IF NOT EXISTS en_vacances boolean NOT NULL DEFAULT false;
     ALTER TABLE user_account ADD COLUMN IF NOT EXISTS vacances_retour date;
+    -- Blocage (voir server/messagerie.js) : le membre bloqué ne peut plus écrire, faire d'offre ni acheter
+    -- à celui qui l'a bloqué (et inversement, pour que ce soit réciproque).
+    CREATE TABLE IF NOT EXISTS blocage (
+      user_id    integer NOT NULL REFERENCES user_account(id) ON DELETE CASCADE,
+      bloque_id  integer NOT NULL REFERENCES user_account(id) ON DELETE CASCADE,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      PRIMARY KEY (user_id, bloque_id),
+      CHECK (user_id <> bloque_id)
+    );
     -- Cartes gradées : société de gradation et note inscrites sur le boîtier.
     ALTER TABLE annonce ADD COLUMN IF NOT EXISTS gradation_societe varchar(30);
     ALTER TABLE annonce ADD COLUMN IF NOT EXISTS gradation_note numeric(3,1);
@@ -511,8 +520,12 @@ marketRouter.get('/api/annonces/:id', async (req, res, next) => {
          WHERE produit_key = $1 AND statut = 'conclue' AND langue = $2 ORDER BY conclue_at ASC`, [a.produit_key, a.langue]),
     ])
     const ventes = cours.rows.map((v) => Number(v.prix))
+    // Membre connecté bloqué par le vendeur (ou l'inverse) : la page le dit au lieu de proposer l'achat.
+    const membre = membreFacultatif(req)
+    const bloque = membre && membre.id !== a.user_id ? await blocageEntre(pool, membre.id, a.user_id) : false
     res.json({
       ...a,
+      bloque,
       vendeur: vendeur.rows[0],
       autres: autres.rows,
       similaires: similaires.rows,
@@ -587,10 +600,16 @@ async function verifierPlafond(userId, prix) {
   }
 }
 
-// Le vendeur peut retirer ou remettre en vente une annonce, ou en changer le prix.
+// Le vendeur peut retirer ou remettre en vente une annonce, en changer le prix
+// et en corriger le détail (titre, état, langue, description, livraisons…).
+// Une annonce tirée de la collection garde l'identité de l'item (nom,
+// extension, numéro) : c'est elle qui relie la vente à la bonne ligne de stock.
 // Les statuts réservée et vendue ne s'atteignent que par une commande.
+const texteOuNull = (v, max) => { const t = String(v ?? '').trim().slice(0, max); return t || null }
+
 marketRouter.patch('/api/annonces/:id', authMiddleware, async (req, res) => {
   const { statut, prix } = req.body
+  const b = req.body
   const photos = req.body.photos === undefined ? undefined : photosValides(req.body.photos)
   try {
     const { rows } = await pool.query('SELECT * FROM annonce WHERE id = $1 AND user_id = $2', [req.params.id, req.user.id])
@@ -610,9 +629,47 @@ marketRouter.patch('/api/annonces/:id', authMiddleware, async (req, res) => {
       await verifierPlafond(req.user.id, Number(prix))
       next.prix = Number(prix)
     }
+    // Détail de l'annonce : seuls les champs envoyés changent.
+    const d = {
+      nom: a.nom, categorie: a.categorie, set_extension: a.set_extension, numero_carte: a.numero_carte,
+      etat: a.etat, langue: a.langue, description: a.description, livraisons: a.livraisons,
+      gradation_societe: a.gradation_societe, gradation_note: a.gradation_note,
+    }
+    const identite = ['nom', 'categorie', 'set_extension', 'numero_carte'].filter((k) => b[k] !== undefined)
+    if (identite.length && a.item_id) {
+      throw new HttpError(400, 'Cette annonce vient de ta collection : son nom, sa catégorie, son extension et son numéro suivent l\'article.')
+    }
+    if (b.nom !== undefined) {
+      d.nom = texteOuNull(b.nom, 200)
+      if (!d.nom) throw new HttpError(400, 'Indique le nom de l\'article.')
+    }
+    if (b.categorie !== undefined) d.categorie = texteOuNull(b.categorie, 50)
+    if (b.set_extension !== undefined) d.set_extension = texteOuNull(b.set_extension, 150)
+    if (b.numero_carte !== undefined) d.numero_carte = texteOuNull(b.numero_carte, 30)
+    if (b.description !== undefined) d.description = texteOuNull(b.description, 3000)
+    if (b.langue !== undefined) {
+      if (!LANGUES.includes(b.langue)) throw new HttpError(400, 'Langue de carte inconnue.')
+      d.langue = b.langue
+    }
+    if (b.livraisons !== undefined) {
+      const l = Array.isArray(b.livraisons) ? [...new Set(b.livraisons)] : []
+      if (!l.length || l.some((x) => !LIVRAISONS.some((y) => y.id === x))) throw new HttpError(400, 'Choisis au moins un mode de livraison.')
+      d.livraisons = l
+    }
+    if (b.etat !== undefined || b.gradation_societe !== undefined || b.gradation_note !== undefined) {
+      if (b.etat !== undefined) d.etat = texteOuNull(b.etat, 30)
+      const g = gradationValide(d.etat, b.gradation_societe ?? d.gradation_societe, b.gradation_note ?? d.gradation_note)
+      if (g.erreur) throw new HttpError(400, g.erreur)
+      d.gradation_societe = g.societe; d.gradation_note = g.note
+    }
     const upd = await pool.query(
-      'UPDATE annonce SET statut = $1, prix = $2, photos = $3, updated_at = now() WHERE id = $4 RETURNING *',
-      [next.statut, next.prix, next.photos, a.id]
+      `UPDATE annonce SET statut = $1, prix = $2, photos = $3, nom = $5, categorie = $6, set_extension = $7, numero_carte = $8,
+              etat = $9, langue = $10, description = $11, livraisons = $12, gradation_societe = $13, gradation_note = $14,
+              produit_key = $15, updated_at = now()
+       WHERE id = $4 RETURNING *`,
+      [next.statut, next.prix, next.photos, a.id, d.nom, d.categorie, d.set_extension, d.numero_carte,
+       d.etat, d.langue, d.description, d.livraisons, d.gradation_societe, d.gradation_note,
+       identite.length ? produitKey(d) : a.produit_key]
     )
     res.json(upd.rows[0])
   } catch (err) { fail(res, err, 'Impossible de modifier l\'annonce.') }
@@ -641,6 +698,7 @@ marketRouter.post('/api/annonces/:id/acheter', authMiddleware, async (req, res) 
       if (a.user_id === req.user.id) throw new HttpError(400, 'Tu ne peux pas acheter ta propre annonce.')
       if (a.statut !== 'active') throw new HttpError(409, 'Un autre membre vient de réserver cet article.')
       await verifierPasEnVacances(db, a.user_id)
+      if (await blocageEntre(db, a.user_id, req.user.id)) throw new HttpError(403, MSG_BLOCAGE)
       if (req.body?.engagement_video !== true) throw new HttpError(400, 'Engage-toi à filmer l\'ouverture du colis (règles de sécurité).')
       const mode = req.body?.livraison
       if (!mode || !(a.livraisons || []).includes(mode)) throw new HttpError(400, 'Choisis un mode de livraison proposé par le vendeur.')
@@ -745,6 +803,7 @@ marketRouter.post('/api/lots', authMiddleware, async (req, res) => {
       const pris = annonces.find((a) => a.statut !== 'active')
       if (pris) throw new HttpError(409, `« ${pris.nom} » vient d'être réservé par un autre membre : retire-le du lot.`)
       await verifierPasEnVacances(db, vendeurId)
+      if (await blocageEntre(db, vendeurId, req.user.id)) throw new HttpError(403, MSG_BLOCAGE)
       if (req.body?.engagement_video !== true) throw new HttpError(400, 'Engage-toi à filmer l\'ouverture du colis (règles de sécurité).')
       const mode = req.body?.livraison
       if (!mode || annonces.some((a) => !(a.livraisons || []).includes(mode))) {
