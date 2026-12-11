@@ -433,42 +433,91 @@ function useFonduImages() {
 // Menu des petits écrans : tiroir plein-hauteur qui glisse depuis la droite,
 // avec toutes les pages, l'espace membre et la connexion. Ferme sur Échap, au
 // toucher du fond et à chaque navigation.
-// Bouton « Mes likes » de l'en-tête : cœur rouge et nombre d'annonces aimées.
-function BoutonLikes({ actif }) {
-  const n = useFavoris().size
+// Espace du membre, regroupé derrière un seul bouton « profil » comme sur
+// Vinted : annonces, commandes, achats, likes, portefeuille, alertes, compte.
+// Même liste dans le menu des ordinateurs et dans celui des téléphones.
+function entreesProfil({ vendeur, pending, nbLikes }) {
+  const estVendeur = vendeur?.is_vendeur
+  return [
+    ...(estVendeur ? [
+      { chemin: 'vendeur/annonces', label: 'Mes annonces', icone: '🏷️' },
+      { chemin: 'vendeur/commandes', label: 'Commandes reçues', icone: '📥', badge: pending },
+      { chemin: 'publier', label: 'Publier une annonce', icone: '➕' },
+    ] : [
+      { chemin: 'vendeur', label: 'Devenir vendeur', icone: '🏷️' },
+    ]),
+    { chemin: 'vendeur/achats', label: 'Mes achats', icone: '🛍️' },
+    { chemin: 'likes', label: 'Mes likes', icone: '♥', compte: nbLikes },
+    { chemin: 'portefeuille', label: 'Mon portefeuille', icone: '💶' },
+    { chemin: 'vendeur/alertes', label: 'Mes alertes', icone: '🔔', badge: vendeur?.nb_alertes },
+    { chemin: 'compte', label: 'Mon compte', icone: '⚙️' },
+  ]
+}
+const entreeActive = (chemin, page, param) => {
+  const [p, sous] = chemin.split('/')
+  return p === page && (sous ? param === sous : !param)
+}
+const Pastille = ({ n }) => n > 0 && (
+  <span className="ml-auto min-w-5 h-5 px-1.5 rounded-full bg-poke-red text-white text-xs font-bold flex items-center justify-center tabular">{n}</span>
+)
+
+function MenuProfil({ user, vendeur, pending, page, param, onNavigate, onLogout }) {
+  const [ouvert, setOuvert] = useState(false)
+  const boite = useRef(null)
+  const nbLikes = useFavoris().size
+  const pseudo = pseudoOf(vendeur || user)
+  useEffect(() => {
+    if (!ouvert) return
+    const fermer = (e) => { if (e.type === 'keydown' ? e.key === 'Escape' : !boite.current?.contains(e.target)) setOuvert(false) }
+    document.addEventListener('pointerdown', fermer)
+    document.addEventListener('keydown', fermer)
+    return () => { document.removeEventListener('pointerdown', fermer); document.removeEventListener('keydown', fermer) }
+  }, [ouvert])
+  const aller = (chemin) => { setOuvert(false); onNavigate(chemin) }
   return (
-    <a href="/likes" aria-current={actif ? 'page' : undefined} title="Mes likes"
-      className={`relative inline-flex items-center gap-2 px-3 py-2 rounded-full text-sm font-semibold whitespace-nowrap transition-colors ${
-        actif ? 'bg-surface text-ink' : 'text-white/80 hover:text-white hover:bg-white/10'}`}>
-      <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden className={n > 0 ? 'text-poke-red' : ''}>
-        <path d="M12 20.5s-7.5-4.6-9.3-9.2C1.4 8 3.4 4.5 7 4.5c2 0 3.4 1.1 5 3 1.6-1.9 3-3 5-3 3.6 0 5.6 3.5 4.3 6.8-1.8 4.6-9.3 9.2-9.3 9.2Z"
-          fill={n > 0 ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="2" strokeLinejoin="round" />
-      </svg>
-      <span className="hidden 2xl:inline">Mes likes</span>
-      {n > 0 && (
-        <span key={n} className="absolute -top-1 -right-1 min-w-5 h-5 px-1 rounded-full bg-poke-red text-white text-xs font-bold flex items-center justify-center pop tabular" aria-label={`${n} like${n > 1 ? 's' : ''}`}>{n}</span>
+    <div ref={boite} className="relative hidden lg:block">
+      <button onClick={() => setOuvert((o) => !o)} aria-expanded={ouvert} aria-haspopup="menu" title="Mon profil"
+        className={`relative flex items-center gap-1.5 pl-1 pr-2 py-1 rounded-full cursor-pointer transition-colors ${ouvert ? 'bg-white/20' : 'hover:bg-white/10'}`}>
+        <span className="w-8 h-8 rounded-full bg-poke-yellow text-on-accent font-display font-extrabold flex items-center justify-center" aria-hidden>
+          {pseudo.slice(0, 1).toUpperCase()}
+        </span>
+        <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden className={`transition-transform ${ouvert ? 'rotate-180' : ''}`}><path d="m6 9 6 6 6-6" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" /></svg>
+        <span className="sr-only">Mon profil</span>
+        {pending > 0 && (
+          <span className="absolute -top-1 -right-1 min-w-5 h-5 px-1 rounded-full bg-poke-red text-white text-xs font-bold flex items-center justify-center pop halo tabular">{pending}</span>
+        )}
+      </button>
+      {ouvert && (
+        <div role="menu" className="modal-in absolute right-0 top-12 w-72 bg-surface text-ink border border-line rounded-2xl shadow-2xl p-2 z-50">
+          <div className="px-3 pt-2 pb-3 mb-1 border-b border-line">
+            <p className="font-bold truncate">{pseudo}</p>
+            <p className="text-xs text-ink-soft">{vendeur?.is_vendeur ? `Vendeur${vendeur.nb_ventes ? `, ${vendeur.nb_ventes} vente${vendeur.nb_ventes > 1 ? 's' : ''}` : ''}` : 'Membre'}</p>
+          </div>
+          {entreesProfil({ vendeur, pending, nbLikes }).map((e) => (
+            <button key={e.chemin} role="menuitem" onClick={() => aller(e.chemin)}
+              className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-left text-sm font-semibold cursor-pointer transition-colors ${
+                entreeActive(e.chemin, page, param) ? 'bg-surface-2' : 'hover:bg-surface-2'}`}>
+              <span aria-hidden className="w-5 text-center">{e.icone}</span>
+              {e.label}
+              {e.compte > 0 && !e.badge && <span className="ml-auto text-xs text-ink-soft tabular">{e.compte}</span>}
+              <Pastille n={e.badge} />
+            </button>
+          ))}
+          <div className="border-t border-line mt-1 pt-1">
+            <button role="menuitem" onClick={() => { setOuvert(false); onLogout() }}
+              className="w-full flex items-center gap-3 px-3 py-2 rounded-xl text-left text-sm font-semibold text-down cursor-pointer hover:bg-surface-2">
+              <span aria-hidden className="w-5 text-center">↩</span>
+              Déconnexion
+            </button>
+          </div>
+        </div>
       )}
-    </a>
+    </div>
   )
 }
 
-// Bouton « Mon portefeuille » de l'en-tête.
-function BoutonPortefeuille({ actif }) {
-  return (
-    <a href="/portefeuille" aria-current={actif ? 'page' : undefined} title="Mon portefeuille"
-      className={`inline-flex items-center gap-2 px-3 py-2 rounded-full text-sm font-semibold whitespace-nowrap transition-colors ${
-        actif ? 'bg-surface text-ink' : 'text-white/80 hover:text-white hover:bg-white/10'}`}>
-      <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round">
-        <path d="M4 7.5A2.5 2.5 0 0 1 6.5 5H18v3" />
-        <rect x="3.5" y="8" width="17" height="11" rx="2.5" />
-        <path d="M20.5 11.5H16a2 2 0 0 0 0 4h4.5" />
-      </svg>
-      <span className="hidden 2xl:inline">Portefeuille</span>
-    </a>
-  )
-}
-
-function MenuMobile({ nav, page, user, vendeur, pending, nonLus, onNavigate, onLogin, onLogout, onClose }) {
+function MenuMobile({ nav, page, param, user, vendeur, pending, nonLus, onNavigate, onLogin, onLogout, onClose }) {
+  const nbLikes = useFavoris().size
   const [sortie, setSortie] = useState(false)
   const fermer = useCallback(() => { setSortie(true); setTimeout(onClose, 150) }, [onClose])
   useEffect(() => {
@@ -504,21 +553,14 @@ function MenuMobile({ nav, page, user, vendeur, pending, nonLus, onNavigate, onL
             <>
               <hr className="my-2 border-white/10" />
               <p className="px-4 pt-1 pb-1 text-xs font-semibold text-white/50 truncate">Connecté : {pseudoOf(vendeur || user)}</p>
-              <button onClick={() => onNavigate('vendeur')} aria-current={page === 'vendeur' ? 'page' : undefined} className={lien(page === 'vendeur')}>
-                {vendeur?.is_vendeur ? 'Espace vendeur' : 'Mon espace'}{pastille(pending)}
-              </button>
               <button onClick={() => onNavigate('messages')} aria-current={page === 'messages' ? 'page' : undefined} className={lien(page === 'messages')}>
-                Messages{pastille(nonLus)}
+                <span aria-hidden className="w-6 text-center">💬</span>Messages{pastille(nonLus)}
               </button>
-              <button onClick={() => onNavigate('likes')} aria-current={page === 'likes' ? 'page' : undefined} className={lien(page === 'likes')}>
-                ♥ Mes likes
-              </button>
-              <button onClick={() => onNavigate('portefeuille')} aria-current={page === 'portefeuille' ? 'page' : undefined} className={lien(page === 'portefeuille')}>
-                Mon portefeuille
-              </button>
-              <button onClick={() => onNavigate('compte')} aria-current={page === 'compte' ? 'page' : undefined} className={lien(page === 'compte')}>
-                Mon compte
-              </button>
+              {entreesProfil({ vendeur, pending, nbLikes }).map((e) => (
+                <button key={e.chemin} onClick={() => onNavigate(e.chemin)} className={lien(entreeActive(e.chemin, page, param))}>
+                  <span aria-hidden className="w-6 text-center">{e.icone}</span>{e.label}{pastille(e.badge)}
+                </button>
+              ))}
             </>
           )}
         </nav>
@@ -673,8 +715,6 @@ function Shell() {
           <div className="shrink-0 flex items-center gap-1.5 ml-auto">
             <ThemeSwitcher />
             {user && <Cloche token={token} />}
-            {user && <BoutonLikes actif={page === 'likes'} />}
-            {user && <BoutonPortefeuille actif={page === 'portefeuille'} />}
             {user && (
               <a href="/messages" aria-current={page === 'messages' ? 'page' : undefined} title="Messages"
                 className={`relative inline-flex items-center gap-2 px-3 py-2 rounded-full text-sm font-semibold whitespace-nowrap transition-colors ${
@@ -697,21 +737,8 @@ function Shell() {
               {pending > 0 && <span className="absolute top-1 right-1 w-2.5 h-2.5 rounded-full bg-poke-red ring-2 ring-nuit" aria-hidden />}
             </button>
             {user ? (
-              <div className="hidden lg:contents">
-                <button onClick={() => navigate('vendeur')} aria-current={page === 'vendeur' ? 'page' : undefined}
-                  className={`relative px-3 py-2 rounded-full text-sm font-semibold whitespace-nowrap cursor-pointer transition-colors ${
-                    page === 'vendeur' ? 'bg-surface text-ink' : 'bg-white/10 hover:bg-white/20'}`}>
-                  {vendeur?.is_vendeur ? <><span className="hidden 2xl:inline">Espace </span>vendeur</> : 'Mon espace'}
-                  {pending > 0 && (
-                    <span className="absolute -top-1 -right-1 min-w-5 h-5 px-1 rounded-full bg-poke-red text-white text-xs font-bold flex items-center justify-center pop halo tabular">{pending}</span>
-                  )}
-                </button>
-                <a href="/compte" aria-current={page === 'compte' ? 'page' : undefined} title="Mon compte"
-                  className="hidden 2xl:block text-white/60 hover:text-white text-sm truncate max-w-28 ml-1">{pseudoOf(vendeur || user)}</a>
-                <button onClick={handleLogout} className="px-3 py-2 rounded-full text-sm font-semibold text-white/70 hover:text-white hover:bg-white/10 cursor-pointer transition-colors whitespace-nowrap">
-                  Déconnexion
-                </button>
-              </div>
+              <MenuProfil user={user} vendeur={vendeur} pending={pending} page={page} param={param}
+                onNavigate={navigate} onLogout={handleLogout} />
             ) : (
               <button onClick={goLogin} className={`hidden lg:inline-flex btn btn-sm ${page === 'auth' ? 'btn-primary' : ''} border-white`}>Connexion</button>
             )}
@@ -720,7 +747,7 @@ function Shell() {
       </header>
 
       {menuOuvert && (
-        <MenuMobile nav={nav} page={page} user={user} vendeur={vendeur} pending={pending} nonLus={nonLus}
+        <MenuMobile nav={nav} page={page} param={param} user={user} vendeur={vendeur} pending={pending} nonLus={nonLus}
           onNavigate={(id) => { setMenuOuvert(false); navigate(id) }}
           onLogin={() => { setMenuOuvert(false); goLogin() }}
           onLogout={() => { setMenuOuvert(false); handleLogout() }}

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { api, euro, CountUp, Empty, useToast, pseudoOf, confettis, Modal } from './ui.jsx'
-import { AnnonceCard, ArticleImage, PALIERS_LOT } from './market.jsx'
+import { AnnonceCard, ArticleImage, PALIERS_LOT, useFrais } from './market.jsx'
 import { EngagementVideo } from './SecuritePage.jsx'
 import SuiviColis from './SuiviColis.jsx'
 import ModifierAnnonce from './ModifierAnnonce.jsx'
@@ -112,7 +112,7 @@ function ReductionsLot({ token, valeur, onChange }) {
     } catch (err) { toast(err.message, 'error') } finally { setBusy(false) }
   }
   return (
-    <form onSubmit={enregistrer} className="panel p-5 mb-8">
+    <form onSubmit={enregistrer} className="panel p-5">
       <div className="flex flex-col sm:flex-row sm:items-end gap-4">
         <div className="flex-1">
           <p className="font-bold">📦 Réductions sur les lots</p>
@@ -133,6 +133,103 @@ function ReductionsLot({ token, valeur, onChange }) {
         </div>
       </div>
     </form>
+  )
+}
+
+// Mode vacances : les annonces disparaissent de la marketplace et ne
+// s'achètent plus, sans rien supprimer. Le mode s'arrête seul après la date de retour.
+const dateLongue = (iso) => new Date(`${iso}T12:00:00`).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' })
+const aujourdhuiIso = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10) }
+
+function ModeVacances({ token, vendeur, onChange }) {
+  const toast = useToast()
+  const [retour, setRetour] = useState(vendeur.vacances_retour || '')
+  const [busy, setBusy] = useState(false)
+  useEffect(() => setRetour(vendeur.vacances_retour || ''), [vendeur.vacances_retour])
+  async function enregistrer(actif) {
+    setBusy(true)
+    try {
+      await api('/api/vendeur/vacances', { token, method: 'PATCH', body: { en_vacances: actif, retour: actif ? retour || null : null } })
+      toast(actif ? 'Mode vacances activé : tes annonces sont masquées' : 'Bon retour ! Tes annonces sont de nouveau en ligne')
+      onChange()
+    } catch (err) { toast(err.message, 'error') } finally { setBusy(false) }
+  }
+  return (
+    <div className="panel p-5 mt-4">
+      <div className="flex flex-col sm:flex-row sm:items-end gap-4">
+        <div className="flex-1">
+          <p className="font-bold">🏖️ Mode vacances</p>
+          <p className="text-sm text-ink-soft mt-0.5">
+            {vendeur.en_vacances
+              ? <>Actif{vendeur.vacances_retour ? <> jusqu'au <strong className="text-ink">{dateLongue(vendeur.vacances_retour)}</strong> inclus</> : ''}. Tes annonces sont masquées et personne ne peut les acheter ni te faire d'offre.</>
+              : 'Tu t\'absentes ? Tes annonces sont masquées le temps de ton absence, sans rien supprimer. Les commandes déjà passées restent à traiter.'}
+          </p>
+        </div>
+        <div className="flex gap-2 items-end">
+          {!vendeur.en_vacances && (
+            <label className="flex flex-col gap-1">
+              <span className="text-xs font-semibold text-ink-soft">Retour le (facultatif)</span>
+              <input type="date" min={aujourdhuiIso()} value={retour} onChange={(e) => setRetour(e.target.value)} className="field" />
+            </label>
+          )}
+          {vendeur.en_vacances
+            ? <button type="button" disabled={busy} onClick={() => enregistrer(false)} className="btn btn-primary">Je suis de retour</button>
+            : <button type="button" disabled={busy} onClick={() => enregistrer(true)} className="btn">Partir en vacances</button>}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// Boost payant, comme sur Vinted : l'annonce passe en tête de la Marketplace
+// pendant la durée choisie, avec la mention « Sponsorisée ».
+const dateCourte = (d) => new Date(d).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' })
+const estBoostee = (a) => a.boost_jusqu_a && new Date(a.boost_jusqu_a) > new Date()
+
+function BoostModal({ annonce, token, onClose }) {
+  const toast = useToast()
+  const formules = useFrais()?.boosts || []
+  const [choix, setChoix] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const choisie = choix || formules.find((f) => f.conseille)?.id || formules[0]?.id
+  async function payer() {
+    setBusy(true)
+    try {
+      const { url } = await api(`/api/annonces/${annonce.id}/booster`, { token, method: 'POST', body: { formule: choisie } })
+      window.location.href = url
+    } catch (e) { toast(e.message, 'error'); setBusy(false) }
+  }
+  return (
+    <Modal open={!!annonce} onClose={onClose} title="Booster l'annonce">
+      {annonce && (
+        <>
+          <p className="text-ink-soft mb-4">
+            <strong className="text-ink">{annonce.nom}</strong> passe en tête de la Marketplace, avant les autres annonces,
+            avec la mention « Sponsorisée ». Plus de monde la voit, tu vends plus vite.
+          </p>
+          {estBoostee(annonce) && (
+            <p className="rounded-2xl bg-screen px-4 py-3 text-sm mb-4">Déjà boostée jusqu'au {dateCourte(annonce.boost_jusqu_a)} : la nouvelle durée s'ajoute à la suite.</p>
+          )}
+          <div className="grid grid-cols-2 gap-3" role="radiogroup" aria-label="Durée du boost">
+            {formules.map((f) => (
+              <button key={f.id} type="button" role="radio" aria-checked={choisie === f.id} onClick={() => setChoix(f.id)}
+                className={`relative rounded-2xl border-2 p-4 text-left cursor-pointer transition-colors ${choisie === f.id ? 'border-ink bg-surface-2' : 'border-line hover:border-ink-soft'}`}>
+                {f.conseille && <span className="absolute -top-2.5 right-3 text-[11px] font-bold px-2 py-0.5 rounded-full bg-poke-yellow text-on-accent">Conseillé</span>}
+                <span className="block font-semibold">{f.label}</span>
+                <span className="block font-display font-extrabold text-2xl tabular mt-1">{euro(f.prix)}</span>
+              </button>
+            ))}
+          </div>
+          <p className="text-xs text-ink-soft mt-3">Paiement unique par carte, sans abonnement. Le boost démarre dès le paiement confirmé.</p>
+          <div className="flex gap-3 justify-end mt-6">
+            <button type="button" onClick={onClose} className="btn">Annuler</button>
+            <button type="button" onClick={payer} disabled={busy || !choisie} className="btn btn-primary">
+              {busy ? 'Ouverture du paiement…' : `Payer ${euro(formules.find((f) => f.id === choisie)?.prix || 0)}`}
+            </button>
+          </div>
+        </>
+      )}
+    </Modal>
   )
 }
 
@@ -212,55 +309,16 @@ function VenteRow({ v, role, onConfirm, onCancel, busy, adresse, onExpedier, onR
   )
 }
 
-// Mode vacances : les annonces disparaissent de la marketplace et ne
-// s'achètent plus, sans rien supprimer. Le mode s'arrête seul après la date de retour.
-const dateLongue = (iso) => new Date(`${iso}T12:00:00`).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' })
-const aujourdhuiIso = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10) }
-
-function ModeVacances({ token, vendeur, onChange }) {
-  const toast = useToast()
-  const [retour, setRetour] = useState(vendeur.vacances_retour || '')
-  const [busy, setBusy] = useState(false)
-  useEffect(() => setRetour(vendeur.vacances_retour || ''), [vendeur.vacances_retour])
-  async function enregistrer(actif) {
-    setBusy(true)
-    try {
-      await api('/api/vendeur/vacances', { token, method: 'PATCH', body: { en_vacances: actif, retour: actif ? retour || null : null } })
-      toast(actif ? 'Mode vacances activé : tes annonces sont masquées' : 'Bon retour ! Tes annonces sont de nouveau en ligne')
-      onChange()
-    } catch (err) { toast(err.message, 'error') } finally { setBusy(false) }
-  }
-  return (
-    <div className="panel p-5 mt-4">
-      <div className="flex flex-col sm:flex-row sm:items-end gap-4">
-        <div className="flex-1">
-          <p className="font-bold">🏖️ Mode vacances</p>
-          <p className="text-sm text-ink-soft mt-0.5">
-            {vendeur.en_vacances
-              ? <>Actif{vendeur.vacances_retour ? <> jusqu'au <strong className="text-ink">{dateLongue(vendeur.vacances_retour)}</strong> inclus</> : ''}. Tes annonces sont masquées et personne ne peut les acheter ni te faire d'offre.</>
-              : 'Tu t\'absentes ? Tes annonces sont masquées le temps de ton absence, sans rien supprimer. Les commandes déjà passées restent à traiter.'}
-          </p>
-        </div>
-        <div className="flex gap-2 items-end">
-          {!vendeur.en_vacances && (
-            <label className="flex flex-col gap-1">
-              <span className="text-xs font-semibold text-ink-soft">Retour le (facultatif)</span>
-              <input type="date" min={aujourdhuiIso()} value={retour} onChange={(e) => setRetour(e.target.value)} className="field" />
-            </label>
-          )}
-          {vendeur.en_vacances
-            ? <button type="button" disabled={busy} onClick={() => enregistrer(false)} className="btn btn-primary">Je suis de retour</button>
-            : <button type="button" disabled={busy} onClick={() => enregistrer(true)} className="btn">Partir en vacances</button>}
-        </div>
-      </div>
-    </div>
-  )
-}
-
 export default function VendeurPage({ user, token, vendeur, onVendeurChange, onPublish, onMarketplace }) {
   const toast = useToast()
   const isVendeur = vendeur?.is_vendeur
-  const [tab, setTab] = useState(() => (window.location.pathname.includes('alertes') ? 'alertes' : window.location.pathname.includes('achats') ? 'achats' : isVendeur ? 'commandes' : 'achats'))
+  const [tab, setTab] = useState(() => {
+    const chemin = window.location.pathname
+    if (chemin.includes('alertes')) return 'alertes'
+    if (chemin.includes('achats')) return 'achats'
+    if (chemin.includes('annonces') && isVendeur) return 'annonces'
+    return isVendeur ? 'commandes' : 'achats'
+  })
   const [cleCompte, setCleCompte] = useState(0)
   const [ventes, setVentes] = useState({ ventes: [], achats: [] })
   const [annonces, setAnnonces] = useState([])
@@ -278,7 +336,25 @@ export default function VendeurPage({ user, token, vendeur, onVendeurChange, onP
       .finally(() => setLoading(false))
   }
   useEffect(load, [isVendeur])
-  useEffect(() => { if (isVendeur && !/alertes|achats/.test(window.location.pathname)) setTab('commandes') }, [isVendeur])
+
+  // Retour du paiement d'un boost : on vérifie auprès du serveur, puis on recharge.
+  const [aBooster, setABooster] = useState(null)
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search)
+    const boost = q.get('boost'), id = q.get('boost_id')
+    if (!boost) return
+    window.history.replaceState(null, '', window.location.pathname)
+    if (boost === 'annule') return toast('Paiement du boost annulé : rien n\'a été débité.', 'error')
+    if (/^\d+$/.test(id || '')) {
+      api(`/api/boosts/${id}/verifier`, { token, method: 'POST' })
+        .then((r) => { toast(r.statut === 'paye' ? `Annonce boostée jusqu'au ${dateCourte(r.fin)} 🚀` : 'Paiement du boost en cours de validation'); load() })
+        .catch((e) => toast(e.message, 'error'))
+    }
+  }, [])
+  useEffect(() => {
+    if (!isVendeur) return
+    setTab(window.location.pathname.includes('annonces') ? 'annonces' : /alertes|achats/.test(window.location.pathname) ? (t) => t : 'commandes')
+  }, [isVendeur])
   useRetourStripe(token, { onPaye: () => { load(); onVendeurChange() }, onCompte: () => setCleCompte((n) => n + 1) })
 
   // Renvoie true si l'action a réussi (les fenêtres ne se ferment qu'à ce moment-là).
@@ -352,32 +428,6 @@ export default function VendeurPage({ user, token, vendeur, onVendeurChange, onP
               🏖️ Mode vacances actif{vendeur.vacances_retour ? ` jusqu'au ${dateLongue(vendeur.vacances_retour)}` : ''} : tes annonces sont masquées de la marketplace. Tu peux le couper en bas de cette page.
             </p>
           )}
-
-          <CompteStripe key={cleCompte} token={token} />
-          {vendeur.plafond && (
-            <p className="rounded-2xl bg-screen px-4 py-3 text-sm mb-5">
-              <strong>Nouveau vendeur :</strong> tes annonces sont limitées à {euro(vendeur.plafond, 0)} jusqu'à ta {vendeur.ventes_pour_lever_plafond}ᵉ vente finalisée
-              ({vendeur.nb_finalisees || 0}/{vendeur.ventes_pour_lever_plafond}). Ce plafond protège les acheteurs et se lève tout seul.
-            </p>
-          )}
-          <div className="grid grid-cols-2 lg:grid-cols-3 gap-4 mb-8">
-            {[
-              ['Chiffre d\'affaires', <CountUp value={vendeur.chiffre} format={(n) => euro(n, 0)} />],
-              ['Ventes conclues', <CountUp value={vendeur.nb_ventes} />],
-              ['Annonces en ligne', <CountUp value={vendeur.nb_actives} />],
-              ['Commandes à confirmer', <CountUp value={vendeur.nb_en_attente} />],
-              ['Paiements reçus', <CountUp value={vendeur.solde_verse} format={(n) => euro(n, 0)} />, 'Versés après confirmation de réception'],
-              ['En séquestre', <CountUp value={vendeur.solde_bloque} format={(n) => euro(n, 0)} />, 'Bloqués jusqu\'à la réception par l\'acheteur'],
-            ].map(([label, val, aide], i) => (
-              <div key={label} className={`rounded-[20px] p-5 ${i === 3 && vendeur.nb_en_attente > 0 ? 'bg-poke-yellow text-on-accent' : 'panel'}`}>
-                <p className="text-sm text-ink-soft">{label}</p>
-                <p className="font-display font-extrabold text-3xl mt-1">{val}</p>
-                {aide && <p className="text-xs text-ink-soft mt-1">{aide}</p>}
-              </div>
-            ))}
-          </div>
-          <ReductionsLot token={token} valeur={vendeur.reductions_lot} onChange={onVendeurChange} />
-          <ModeVacances token={token} vendeur={vendeur} onChange={onVendeurChange} />
         </>
       )}
 
@@ -422,6 +472,8 @@ export default function VendeurPage({ user, token, vendeur, onVendeurChange, onP
                     👁 {a.nb_vues || 0} vue{a.nb_vues > 1 ? 's' : ''} · ♥ {a.nb_favoris || 0} favori{a.nb_favoris > 1 ? 's' : ''}
                   </p>
                   {a.statut === 'active' && <>
+                    {estBoostee(a) && <p className="w-full text-xs font-semibold text-up">🚀 Boostée jusqu'au {dateCourte(a.boost_jusqu_a)}</p>}
+                    <button onClick={() => setABooster(a)} className="btn btn-sm btn-primary w-full">{estBoostee(a) ? '🚀 Prolonger le boost' : '🚀 Booster'}</button>
                     <button onClick={() => setAModifier(a)} className="btn btn-sm flex-1">Modifier</button>
                     <button onClick={() => patchAnnonce(a, { statut: 'retiree' }, 'Annonce retirée de la vente')} className="btn btn-sm btn-ghost">Retirer</button>
                   </>}
@@ -455,6 +507,38 @@ export default function VendeurPage({ user, token, vendeur, onVendeurChange, onP
           </ul>
         )
       )}
+      {/* Sous la liste : chiffres, paiements et réglages du vendeur. On vient d'abord ici pour ses annonces et ses commandes. */}
+      {isVendeur && (
+        <section className="mt-14 pt-8 border-t border-line">
+          <h2 className="text-2xl mb-5">Mon activité de vendeur</h2>
+            <CompteStripe key={cleCompte} token={token} />
+            {vendeur.plafond && (
+              <p className="rounded-2xl bg-screen px-4 py-3 text-sm mb-5">
+                <strong>Nouveau vendeur :</strong> tes annonces sont limitées à {euro(vendeur.plafond, 0)} jusqu'à ta {vendeur.ventes_pour_lever_plafond}ᵉ vente finalisée
+                ({vendeur.nb_finalisees || 0}/{vendeur.ventes_pour_lever_plafond}). Ce plafond protège les acheteurs et se lève tout seul.
+              </p>
+            )}
+            <div className="grid grid-cols-2 lg:grid-cols-3 gap-4 mb-8">
+              {[
+                ['Chiffre d\'affaires', <CountUp value={vendeur.chiffre} format={(n) => euro(n, 0)} />],
+                ['Ventes conclues', <CountUp value={vendeur.nb_ventes} />],
+                ['Annonces en ligne', <CountUp value={vendeur.nb_actives} />],
+                ['Commandes à confirmer', <CountUp value={vendeur.nb_en_attente} />],
+                ['Paiements reçus', <CountUp value={vendeur.solde_verse} format={(n) => euro(n, 0)} />, 'Versés après confirmation de réception'],
+                ['En séquestre', <CountUp value={vendeur.solde_bloque} format={(n) => euro(n, 0)} />, 'Bloqués jusqu\'à la réception par l\'acheteur'],
+              ].map(([label, val, aide], i) => (
+                <div key={label} className={`rounded-[20px] p-5 ${i === 3 && vendeur.nb_en_attente > 0 ? 'bg-poke-yellow text-on-accent' : 'panel'}`}>
+                  <p className="text-sm text-ink-soft">{label}</p>
+                  <p className="font-display font-extrabold text-3xl mt-1">{val}</p>
+                  {aide && <p className="text-xs text-ink-soft mt-1">{aide}</p>}
+                </div>
+              ))}
+            </div>
+            <ReductionsLot token={token} valeur={vendeur.reductions_lot} onChange={onVendeurChange} />
+            <ModeVacances token={token} vendeur={vendeur} onChange={onVendeurChange} />
+        </section>
+      )}
+
       <Modal open={!!aSupprimer} onClose={() => setASupprimer(null)} title="Supprimer l'annonce ?">
         {aSupprimer && (
           <>
@@ -468,6 +552,8 @@ export default function VendeurPage({ user, token, vendeur, onVendeurChange, onP
           </>
         )}
       </Modal>
+
+      <BoostModal annonce={aBooster} token={token} onClose={() => setABooster(null)} />
 
       <ModifierAnnonce annonce={aModifier} token={token} onClose={() => setAModifier(null)}
         onSaved={(upd) => { setAnnonces((list) => list.map((x) => (x.id === upd.id ? { ...x, ...upd } : x))); setAModifier(null); onVendeurChange() }} />

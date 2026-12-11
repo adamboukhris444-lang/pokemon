@@ -155,6 +155,10 @@ export function AnnonceCard({ a, index = 0, footer, showStatut = false, favori =
         {showStatut && st && (
           <span className={`absolute top-2 left-2 sm:top-3 sm:left-3 text-xs font-bold px-2.5 py-1 rounded-full ${st.cls}`}>{st.label}</span>
         )}
+        {/* Annonce boostée (payante) : la mention est obligatoire pour un classement payé. */}
+        {!showStatut && a.sponsorise && (
+          <span className="absolute top-2 left-2 sm:top-3 sm:left-3 text-xs font-bold px-2.5 py-1 rounded-full bg-black/60 text-white" title="Le vendeur a payé pour mettre cette annonce en avant">Sponsorisée</span>
+        )}
         {/* Comme sur Vinted : cœur et nombre de likes en bas à droite de la photo. */}
         <LikeCompteur id={a.id} nb={Number(a.nb_favoris) || 0} className="absolute bottom-2 right-2 sm:bottom-3 sm:right-3" />
       </div>

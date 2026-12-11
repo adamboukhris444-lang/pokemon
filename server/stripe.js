@@ -20,6 +20,7 @@ import crypto from 'node:crypto'
 import { pool } from './db.js'
 import { authMiddleware } from './auth.js'
 import { messageSysteme } from './messagerie.js'
+import { activerBoost, formuleBoost } from './boost.js'
 
 export const stripeRouter = Router()
 
@@ -166,6 +167,19 @@ async function passage() {
     } catch (e) { await noterErreur(v.id, e) }
   }
 
+  // 1 bis. Boosts restés à payer : payés entre-temps (activés), ou abandonnés.
+  const { rows: boostsEnAttente } = await pool.query(
+    `SELECT id, stripe_session_id FROM boost
+     WHERE statut = 'a_payer' AND created_at < now() - make_interval(mins => $1)`, [MINUTES_POUR_PAYER])
+  for (const b of boostsEnAttente) {
+    try {
+      const s = b.stripe_session_id ? await stripe('GET', `/checkout/sessions/${b.stripe_session_id}`) : null
+      if (s?.payment_status === 'paid') { await activerBoost(b.id); continue }
+      if (s && s.status === 'open') await stripe('POST', `/checkout/sessions/${s.id}/expire`).catch(() => {})
+      await pool.query(`UPDATE boost SET statut = 'annule' WHERE id = $1 AND statut = 'a_payer'`, [b.id])
+    } catch (e) { console.error(`[stripe] boost ${b.id} :`, e.message) }
+  }
+
   // 2. Remboursements dus (annulation, refus du centre, litige gagné par l'acheteur).
   const { rows: aRembourser } = await pool.query(
     `SELECT id, stripe_payment_intent, lot_id, total FROM vente
@@ -272,6 +286,55 @@ stripeRouter.post('/api/ventes/:id/verifier-paiement', authMiddleware, async (re
     }
     res.json({ paiement: v.paiement })
   } catch (e) { erreur(res, e, 'Impossible de vérifier le paiement.') }
+})
+
+// ─── Boost d'annonces ────────────────────────────────────────────────────────
+// Le vendeur paie un boost (voir server/boost.js) : l'argent revient entièrement
+// à PokeStars. L'annonce est mise en avant dès que Stripe confirme le paiement.
+stripeRouter.post('/api/annonces/:id/booster', authMiddleware, async (req, res) => {
+  if (!/^\d+$/.test(req.params.id)) return res.status(404).json({ error: 'Annonce introuvable.' })
+  try {
+    const f = formuleBoost(req.body?.formule)
+    if (!f) return res.status(400).json({ error: 'Choisis une durée de boost.' })
+    const { rows: [a] } = await pool.query(
+      `SELECT a.id, a.nom, a.statut, a.user_id, u.email FROM annonce a JOIN user_account u ON u.id = a.user_id WHERE a.id = $1`, [req.params.id])
+    if (!a || a.user_id !== req.user.id) return res.status(404).json({ error: 'Annonce introuvable.' })
+    if (a.statut !== 'active') return res.status(409).json({ error: 'Seule une annonce en vente peut être boostée.' })
+    if (!STRIPE_ACTIF) return res.status(400).json({ error: 'Le paiement en ligne n\'est pas activé.' })
+    const { rows: [b] } = await pool.query(
+      `INSERT INTO boost (annonce_id, user_id, formule, jours, montant) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+      [a.id, req.user.id, f.id, f.jours, f.prix])
+    const base = site(req)
+    const s = await stripe('POST', '/checkout/sessions', {
+      mode: 'payment',
+      customer_email: a.email,
+      locale: 'fr',
+      line_items: [{ quantity: 1, price_data: { currency: 'eur', unit_amount: centimes(f.prix), product_data: { name: `Boost ${f.label} : ${a.nom}`.slice(0, 250) } } }],
+      payment_intent_data: { metadata: { boost_id: b.id } },
+      metadata: { boost_id: b.id },
+      expires_at: Math.floor(Date.now() / 1000) + 31 * 60,
+      success_url: `${base}/vendeur/annonces?boost=ok&boost_id=${b.id}`,
+      cancel_url: `${base}/vendeur/annonces?boost=annule`,
+    })
+    await pool.query('UPDATE boost SET stripe_session_id = $2 WHERE id = $1', [b.id, s.id])
+    res.json({ url: s.url, boost_id: b.id })
+  } catch (e) { erreur(res, e, 'Impossible d\'ouvrir le paiement du boost.') }
+})
+
+// Au retour de Stripe : le boost est-il payé ? (pas de webhook en local)
+stripeRouter.post('/api/boosts/:id/verifier', authMiddleware, async (req, res) => {
+  try {
+    const { rows: [b] } = await pool.query('SELECT * FROM boost WHERE id = $1 AND user_id = $2', [req.params.id, req.user.id])
+    if (!b) return res.status(404).json({ error: 'Boost introuvable.' })
+    if (b.statut === 'a_payer' && b.stripe_session_id && STRIPE_ACTIF) {
+      const s = await stripe('GET', `/checkout/sessions/${b.stripe_session_id}`)
+      if (s.payment_status === 'paid') {
+        const x = (await activerBoost(b.id)) || (await pool.query('SELECT * FROM boost WHERE id = $1', [b.id])).rows[0]
+        return res.json({ statut: x.statut, fin: x.fin })
+      }
+    }
+    res.json({ statut: b.statut, fin: b.fin })
+  } catch (e) { erreur(res, e, 'Impossible de vérifier le paiement du boost.') }
 })
 
 // Profil d'activité du vendeur, pré-rempli comme chez Vinted : un particulier qui
@@ -494,6 +557,12 @@ export async function webhookStripe(req, res) {
     if (ev.type === 'checkout.session.completed' || ev.type === 'checkout.session.async_payment_succeeded') {
       // Seules les commandes qui ont enregistré cette session comptent (une, ou tout un lot).
       if (o.id && o.payment_status === 'paid') await enregistrerSession(o)
+      // Boost d'annonce payé : seule la session enregistrée pour ce boost l'active.
+      const boostId = Number(o.metadata?.boost_id)
+      if (boostId && o.payment_status === 'paid') {
+        const { rows: [b] } = await pool.query('SELECT stripe_session_id FROM boost WHERE id = $1', [boostId])
+        if (b && b.stripe_session_id === o.id) await activerBoost(boostId)
+      }
     } else if (ev.type === 'account.updated') {
       const pret = Boolean(o.details_submitted && o.capabilities?.transfers === 'active')
       const { rowCount } = await pool.query(

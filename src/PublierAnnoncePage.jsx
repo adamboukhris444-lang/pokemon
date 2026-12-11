@@ -51,6 +51,8 @@ export default function PublierAnnoncePage({ token, itemId, onPublished, onBack 
   const [mode, setMode] = useState('collection')
   const [items, setItems] = useState(null)
   const [itemSearch, setItemSearch] = useState('')
+  // Dans « Depuis ma collection » : produits scellés et cartes séparés.
+  const [genre, setGenre] = useState('scelle')
   const [item, setItem] = useState(null)
   const [form, setForm] = useState({ nom: '', categorie: '', etat: '', set_extension: '', numero_carte: '', prix: '', description: '', image_url: '', langue: 'Français', gradation_societe: '', gradation_note: '' })
   const [photos, setPhotos] = useState([])
@@ -85,8 +87,14 @@ export default function PublierAnnoncePage({ token, itemId, onPublished, onBack 
 
   const shownItems = useMemo(() => {
     const q = itemSearch.trim().toLowerCase()
-    return (items || []).filter((i) => !q || [i.nom, i.set_extension].some((f) => (f || '').toLowerCase().includes(q)))
-  }, [items, itemSearch])
+    return (items || [])
+      .filter((i) => (genre === 'carte') === (i.type === 'carte'))
+      .filter((i) => !q || [i.nom, i.set_extension].some((f) => (f || '').toLowerCase().includes(q)))
+  }, [items, itemSearch, genre])
+  const nbCartes = (items || []).filter((i) => i.type === 'carte').length
+  const nbScelles = (items || []).length - nbCartes
+  // Collection sans produit scellé : on ouvre directement sur les cartes.
+  useEffect(() => { if (items && !nbScelles && nbCartes) setGenre('carte') }, [items]) // eslint-disable-line react-hooks/exhaustive-deps
 
   function pick(i) {
     setItem(i)
@@ -142,8 +150,23 @@ export default function PublierAnnoncePage({ token, itemId, onPublished, onBack 
             </Empty>
           ) : (
             <>
+              <div className="grid grid-cols-2 gap-3 mb-4" role="group" aria-label="Type d'article">
+                {[['scelle', '📦 Produits scellés', nbScelles], ['carte', '🃏 Cartes', nbCartes]].map(([id, label, n]) => (
+                  <button key={id} type="button" onClick={() => setGenre(id)} aria-pressed={genre === id}
+                    className={`flex items-center justify-center gap-2 px-4 py-3 rounded-2xl border-2 font-semibold cursor-pointer transition-colors ${
+                      genre === id ? 'border-ink bg-ink text-surface' : 'border-line bg-surface hover:border-ink'}`}>
+                    {label} <span className={`text-xs tabular rounded-full px-2 py-0.5 ${genre === id ? 'bg-surface/20' : 'bg-screen text-ink-soft'}`}>{n}</span>
+                  </button>
+                ))}
+              </div>
               <label className="sr-only" htmlFor="pick-search">Chercher dans ma collection</label>
-              <input id="pick-search" type="search" className="field mb-4" placeholder="Chercher dans ma collection" value={itemSearch} onChange={(e) => setItemSearch(e.target.value)} />
+              <input id="pick-search" type="search" className="field mb-4" value={itemSearch} onChange={(e) => setItemSearch(e.target.value)}
+                placeholder={genre === 'carte' ? 'Chercher une carte de ma collection' : 'Chercher un produit scellé de ma collection'} />
+              {shownItems.length === 0 && (
+                <p className="text-ink-soft text-center py-10">
+                  {itemSearch.trim() ? 'Aucun article ne correspond à ta recherche.' : genre === 'carte' ? 'Aucune carte dans ta collection.' : 'Aucun produit scellé dans ta collection.'}
+                </p>
+              )}
               <div className="grid grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-4">
                 {shownItems.map((i, idx) => (
                   <button key={i.id} onClick={() => pick(i)} style={{ '--i': Math.min(idx, 20) }}

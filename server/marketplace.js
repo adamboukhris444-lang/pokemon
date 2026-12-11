@@ -19,6 +19,7 @@ import { messageSysteme, offreValable, blocageEntre, MSG_BLOCAGE } from './messa
 import { photosValides, MAX_PHOTOS } from './photos.js'
 import { compterVue, prevenirBaissePrix } from './notifications.js'
 import { calculerRemise, appliquerRemise, ErreurCode } from './promo.js'
+import { BOOSTS, ensureBoostTables } from './boost.js'
 import { STRIPE_ACTIF, solderSessionAvantAnnulation } from './stripe.js'
 import { REPUTATION_SQL, plafondVendeur, nbAlertesNouvelles, VENTES_POUR_LEVER_PLAFOND, JOURS_CONFIRMATION, JOURS_ENVOI } from './confiance.js'
 
@@ -135,6 +136,8 @@ export async function ensureMarketTables() {
     CREATE INDEX IF NOT EXISTS vente_acheteur_idx ON vente(acheteur_id);
   `)
 
+  await ensureBoostTables()
+
   // Annonces publiées avant l'introduction de la clé produit.
   const { rows } = await pool.query('SELECT id, nom, categorie, set_extension, numero_carte FROM annonce WHERE produit_key IS NULL')
   for (const a of rows) {
@@ -238,7 +241,7 @@ function fail(res, err, fallback) {
 }
 
 // Barème affiché par le site (le serveur recalcule toujours lui-même).
-marketRouter.get('/api/frais', (req, res) => res.json({ livraisons: LIVRAISONS, commission: COMMISSION, societes_gradation: SOCIETES_GRADATION }))
+marketRouter.get('/api/frais', (req, res) => res.json({ livraisons: LIVRAISONS, commission: COMMISSION, boosts: BOOSTS, societes_gradation: SOCIETES_GRADATION }))
 
 // ─── Profil vendeur ──────────────────────────────────────────────────────────
 
@@ -320,6 +323,7 @@ export const EN_VACANCES_SQL = (u) => `(${u}.en_vacances AND (${u}.vacances_reto
 const ANNONCE_SELECT = `
   SELECT a.*, u.pseudo, u.vendeur_ville,
          ${EN_VACANCES_SQL('u')} AS vendeur_en_vacances, to_char(u.vacances_retour, 'YYYY-MM-DD') AS vendeur_retour,
+         (a.boost_jusqu_a > now()) IS TRUE AS sponsorise,
          (SELECT count(*)::int FROM vente v WHERE v.vendeur_id = a.user_id AND v.statut = 'conclue') AS vendeur_nb_ventes,
          c.dernier AS cours_dernier, c.moyenne AS cours_moyen, c.nb AS cours_nb,
          (SELECT count(*)::int FROM favori f WHERE f.annonce_id = a.id) AS nb_favoris,
@@ -365,7 +369,8 @@ async function variantes(mot) {
 }
 
 export const TRIS_ANNONCES = {
-  recent: 'created_at DESC',
+  // Tri par défaut : les annonces boostées (payantes) d'abord, puis les plus récentes.
+  recent: 'sponsorise DESC, created_at DESC',
   prix_asc: 'prix ASC, created_at DESC',
   prix_desc: 'prix DESC, created_at DESC',
   // Écart au dernier prix payé : les articles jamais vendus passent après.
