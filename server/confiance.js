@@ -22,6 +22,12 @@ export const PLAFOND_NOUVEAU = Number(process.env.PLAFOND_NOUVEAU_VENDEUR ?? 150
 export const VENTES_POUR_LEVER_PLAFOND = Number(process.env.VENTES_POUR_LEVER_PLAFOND ?? 3)
 // Libération automatique du paiement après l'expédition à l'acheteur.
 export const JOURS_LIBERATION = Number(process.env.JOURS_LIBERATION ?? 7)
+// Comme sur Vinted : l'acheteur qui n'a pas noté le vendeur JOURS_AVIS jours
+// après la fin de la commande lui laisse automatiquement 5 étoiles. Seules les
+// commandes terminées depuis la mise en place comptent (DEBUT_AVIS_AUTO) : on
+// ne gonfle pas d'un coup la note des vendeurs avec leurs anciennes ventes.
+export const JOURS_AVIS = Number(process.env.JOURS_AVIS ?? 7)
+const DEBUT_AVIS_AUTO = '2026-12-11'
 // Délais du vendeur, une fois la commande payée : la confirmer, puis l'envoyer
 // au centre. Passé le délai, la commande est annulée et l'acheteur remboursé.
 // Un rappel part dans la messagerie un jour avant chaque échéance.
@@ -64,6 +70,7 @@ export async function ensureConfianceTables() {
       created_at  timestamptz NOT NULL DEFAULT now()
     );
     CREATE INDEX IF NOT EXISTS avis_cible_idx ON avis(cible_id);
+    ALTER TABLE avis ADD COLUMN IF NOT EXISTS automatique boolean NOT NULL DEFAULT false;
     CREATE TABLE IF NOT EXISTS recherche (
       id            serial PRIMARY KEY,
       user_id       integer NOT NULL REFERENCES user_account(id) ON DELETE CASCADE,
@@ -88,7 +95,7 @@ export async function ensureConfianceTables() {
   await pool.query(`
     ALTER TABLE vente ADD COLUMN IF NOT EXISTS rappel_confirmation_at timestamptz;
     ALTER TABLE vente ADD COLUMN IF NOT EXISTS rappel_envoi_at timestamptz;`)
-  const echeances = () => Promise.all([libererEcheances(), echeancesVendeur()])
+  const echeances = () => Promise.all([libererEcheances(), echeancesVendeur()]).then(avisAutomatiques)
   await echeances()
   setInterval(() => echeances().catch(console.error), 3600 * 1000).unref()
   // Alertes de recherche par e-mail. Les alertes déjà là au déploiement
@@ -172,6 +179,20 @@ export async function libererEcheances() {
         `Sans signalement de ta part ${JOURS_LIBERATION} jours après l'expédition, la commande est considérée comme reçue : le paiement a été versé au vendeur.`)
     }
   }
+  return rows.length
+}
+
+// Commandes terminées sans note de l'acheteur : 5 étoiles au bout de JOURS_AVIS jours.
+// Pas d'avis automatique si l'acheteur a ouvert un litige sur la commande.
+export async function avisAutomatiques() {
+  const { rows } = await pool.query(`
+    INSERT INTO avis (vente_id, auteur_id, cible_id, note, automatique)
+    SELECT v.id, v.acheteur_id, v.vendeur_id, 5, true FROM vente v
+    WHERE v.paiement = 'libere' AND v.statut <> 'annulee' AND v.acheteur_id IS NOT NULL
+      AND v.paiement_at < now() - make_interval(days => $1) AND v.paiement_at >= $2::date
+      AND NOT EXISTS (SELECT 1 FROM avis a WHERE a.vente_id = v.id)
+      AND NOT EXISTS (SELECT 1 FROM litige l WHERE l.vente_id = v.id)
+    ON CONFLICT (vente_id) DO NOTHING RETURNING id`, [JOURS_AVIS, DEBUT_AVIS_AUTO])
   return rows.length
 }
 
@@ -338,9 +359,9 @@ confianceRouter.post('/api/ventes/:id/avis', authMiddleware, async (req, res) =>
 confianceRouter.get('/api/vendeurs/:id/avis', async (req, res) => {
   try {
     const { rows } = await pool.query(`
-      SELECT a.note, a.commentaire, a.created_at, u.pseudo AS auteur, v.nom
+      SELECT a.note, a.commentaire, a.automatique, a.created_at, u.pseudo AS auteur, v.nom
       FROM avis a JOIN user_account u ON u.id = a.auteur_id JOIN vente v ON v.id = a.vente_id
-      WHERE a.cible_id = $1 ORDER BY a.created_at DESC LIMIT 30`, [req.params.id])
+      WHERE a.cible_id = $1 ORDER BY a.created_at DESC LIMIT 100`, [req.params.id])
     res.json(rows)
   } catch (err) { fail(res, err, 'Impossible de charger les avis.') }
 })

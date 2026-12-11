@@ -892,7 +892,7 @@ const VENTE_SELECT = `
   SELECT v.*, a.item_id,
          ve.pseudo AS vendeur_pseudo, ac.pseudo AS acheteur_pseudo, ac.email AS acheteur_email,
          to_jsonb(l.*) - 'ouvert_par' - 'decide_par' AS litige,
-         av.note AS avis_note, av.commentaire AS avis_commentaire
+         av.note AS avis_note, av.commentaire AS avis_commentaire, av.automatique AS avis_automatique
   FROM vente v
   LEFT JOIN litige l ON l.vente_id = v.id
   LEFT JOIN avis av ON av.vente_id = v.id

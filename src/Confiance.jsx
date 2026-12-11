@@ -12,8 +12,16 @@ export const MOTIFS_LITIGE = {
   non_conforme: 'Article différent de l\'annonce',
   autre: 'Autre problème',
 }
-// Doit suivre JOURS_LIBERATION côté serveur.
+// Doivent suivre JOURS_LIBERATION, JOURS_AVIS et DEBUT_AVIS_AUTO côté serveur.
 const JOURS_LIBERATION = 7
+const JOURS_AVIS = 7
+const DEBUT_AVIS_AUTO = new Date('2026-12-11T00:00:00')
+// Date à laquelle la commande recevra 5 étoiles si l'acheteur ne note pas.
+function echeanceAvis(v) {
+  if (!v.paiement_at || v.litige || new Date(v.paiement_at) < DEBUT_AVIS_AUTO) return null
+  return new Date(new Date(v.paiement_at).getTime() + JOURS_AVIS * 86400000)
+}
+const LIBELLE_AUTO = 'Avis automatique : commande terminée sans problème'
 
 const dateCourte = (d) => new Date(d).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' })
 
@@ -126,6 +134,9 @@ export function SuiteAchat({ v, busy, onAction }) {
           onSubmit={(e) => { e.preventDefault(); onAction(`/api/ventes/${v.id}/avis`, 'Merci pour ton avis', { note, commentaire }) }}>
           <p className="font-semibold mb-1.5">Note le vendeur</p>
           <Etoiles value={note} onChange={setNote} />
+          {echeanceAvis(v) && note === 0 && (
+            <p className="text-xs text-ink-soft mt-1.5">Sans note de ta part d'ici le {dateCourte(echeanceAvis(v))}, le vendeur recevra automatiquement 5 étoiles.</p>
+          )}
           {note > 0 && (
             <div className="flex gap-2 mt-2">
               <label className="sr-only" htmlFor={`avis-${v.id}`}>Commentaire</label>
@@ -139,6 +150,7 @@ export function SuiteAchat({ v, busy, onAction }) {
       {v.avis_note && (
         <div className="mt-3 flex items-center gap-2 text-sm text-ink-soft">
           Ta note : <Etoiles value={v.avis_note} taille="text-base" />{v.avis_commentaire && <span className="truncate">« {v.avis_commentaire} »</span>}
+          {v.avis_automatique && <span className="text-xs">(automatique, tu n'avais pas noté)</span>}
         </div>
       )}
 
@@ -189,6 +201,7 @@ export function SuiteVente({ v, busy, onAction }) {
       {v.avis_note && (
         <div className="mt-3 flex items-center gap-2 text-sm text-ink-soft">
           Note de l'acheteur : <Etoiles value={v.avis_note} taille="text-base" />{v.avis_commentaire && <span className="truncate">« {v.avis_commentaire} »</span>}
+          {v.avis_automatique && <span className="text-xs">(automatique)</span>}
         </div>
       )}
     </>
@@ -419,27 +432,35 @@ export function Dac7Admin({ token }) {
   )
 }
 
-// Derniers avis reçus par un vendeur, sur la page d'annonce.
+// Avis reçus par un vendeur, sur la page d'annonce : les 4 derniers, puis tous.
 export function AvisVendeur({ vendeurId }) {
   const [avis, setAvis] = useState(null)
+  const [tous, setTous] = useState(false)
   useEffect(() => { api(`/api/vendeurs/${vendeurId}/avis`).then(setAvis).catch(() => setAvis([])) }, [vendeurId])
   if (!avis?.length) return null
+  const commentes = avis.filter((a) => a.commentaire).length
   return (
     <div>
-      <h2 className="text-lg font-bold mb-2">Avis des acheteurs</h2>
+      <h2 className="text-lg font-bold mb-2">Avis des acheteurs <span className="text-sm font-semibold text-ink-soft tabular">({avis.length}{commentes ? `, dont ${commentes} commenté${commentes > 1 ? 's' : ''}` : ''})</span></h2>
       <ul className="flex flex-col gap-2">
-        {avis.slice(0, 4).map((a, i) => (
+        {(tous ? avis : avis.slice(0, 4)).map((a, i) => (
           <li key={i} className="panel px-4 py-3 text-sm">
             <div className="flex items-center gap-2">
               <Etoiles value={a.note} taille="text-sm" />
               <strong>{a.auteur || 'Membre'}</strong>
               <span className="text-ink-soft text-xs ml-auto">{dateCourte(a.created_at)}</span>
             </div>
-            {a.commentaire && <p className="text-ink-soft mt-1">« {a.commentaire} »</p>}
+            {a.commentaire ? <p className="text-ink-soft mt-1">« {a.commentaire} »</p>
+              : a.automatique && <p className="text-ink-soft mt-1 italic">{LIBELLE_AUTO}</p>}
             <p className="text-xs text-ink-soft mt-0.5">{a.nom}</p>
           </li>
         ))}
       </ul>
+      {avis.length > 4 && (
+        <button type="button" onClick={() => setTous(!tous)} className="mt-2 text-sm font-semibold underline underline-offset-2 cursor-pointer">
+          {tous ? 'Voir moins d\'avis' : `Voir les ${avis.length} avis`}
+        </button>
+      )}
     </div>
   )
 }
