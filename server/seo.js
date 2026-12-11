@@ -59,6 +59,20 @@ function urlImage(base, a) {
   return /^https?:\/\//.test(p) ? p : `${base}${p.startsWith('/') ? '' : '/'}${p}`
 }
 
+// Déclaration de la marque pour Google (page d'accueil) : le nom du site, ses
+// autres graphies et son logo, pour qu'il ne prenne pas « pokestars » pour une
+// faute de frappe d'une autre marque.
+const AUTRES_NOMS = ['PokéStars', 'Poke Stars', 'pokestars.fr']
+function marque(base) {
+  return {
+    '@context': 'https://schema.org',
+    '@graph': [
+      { '@type': 'WebSite', '@id': `${base}/#site`, name: NOM, alternateName: AUTRES_NOMS, url: `${base}/`, inLanguage: 'fr-FR', description: DESCRIPTION, publisher: { '@id': `${base}/#organisation` } },
+      { '@type': 'Organization', '@id': `${base}/#organisation`, name: NOM, alternateName: AUTRES_NOMS, url: `${base}/`, logo: `${base}/logo-pokestars.png`, description: DESCRIPTION },
+    ],
+  }
+}
+
 // Ce que Google doit savoir de l'adresse demandée.
 async function infosPage(req, base) {
   const [premier = '', second] = req.path.replace(/^\/+|\/+$/g, '').split('/').map(decodeURIComponent)
@@ -107,6 +121,7 @@ async function infosPage(req, base) {
 
   const p = PAGES[premier]
   if (!p) return { statut: 404, titre: 'Page introuvable', description: DESCRIPTION, robots: 'noindex' }
+  if (premier === '') return { ...p, chemin: '/', jsonld: marque(base), contenu: `<h1>${echapper(p.h1)}</h1><p>${echapper(p.description)}</p>` }
   if (p.canonique !== undefined) return { ...PAGES[p.canonique], chemin: `/${p.canonique}` }
   if (second) return { statut: 404, titre: 'Page introuvable', description: DESCRIPTION, robots: 'noindex' }
   return { ...p, chemin: premier ? `/${premier}` : '/', contenu: `<h1>${echapper(p.h1)}</h1><p>${echapper(p.description)}</p>` }
