@@ -5,6 +5,8 @@ import { TiroirConversation } from './Messagerie.jsx'
 import { photoProduit } from './CataloguePage.jsx'
 import { urlPhoto } from './PhotosAnnonce.jsx'
 import { NoteVendeur, AvisVendeur } from './Confiance.jsx'
+import ModifierAnnonce from './ModifierAnnonce.jsx'
+import { naviguer } from './route.js'
 
 // Fenêtre « Ventes conclues » : à quel prix ce produit s'est vendu entre membres.
 function VentesConclues({ open, onClose, ventes, nom, langue }) {
@@ -137,13 +139,35 @@ export default function AnnoncePage({ id, user, token, onLogin, onRetour }) {
   const [discussion, setDiscussion] = useState(null)   // { id, offre } : tiroir ouvert
   const [ouverture, setOuverture] = useState(false)
   const [conversations, setConversations] = useState(null)
+  const toast = useToast()
+  const [aModifier, setAModifier] = useState(false)
+  const [aSupprimer, setASupprimer] = useState(false)
+  const [gestion, setGestion] = useState(false)
+
+  // Le vendeur gère son annonce ici aussi : modifier, retirer, supprimer.
+  async function changerStatut(statut) {
+    setGestion(true)
+    try {
+      const upd = await api(`/api/annonces/${a.id}`, { token, method: 'PATCH', body: { statut } })
+      setA((x) => ({ ...x, ...upd }))
+      toast(statut === 'retiree' ? 'Annonce retirée de la vente' : 'Annonce remise en vente')
+    } catch (e) { toast(e.message, 'error') } finally { setGestion(false) }
+  }
+  async function supprimer() {
+    setGestion(true)
+    try {
+      await api(`/api/annonces/${a.id}`, { token, method: 'DELETE' })
+      toast('Annonce supprimée')
+      naviguer('/vendeur')
+    } catch (e) { toast(e.message, 'error'); setGestion(false); setASupprimer(false) }
+  }
 
   useEffect(() => {
     setA(null); setError(null)
-    api(`/api/annonces/${id}`)
+    api(`/api/annonces/${id}`, { token })
       .then((d) => { setA(d); setMode(d.livraisons?.[0] || null) })
       .catch((e) => setError(e.message))
-  }, [id])
+  }, [id, token])
 
   // Le vendeur voit combien d'acheteurs lui ont écrit sur cette annonce.
   useEffect(() => {
@@ -300,7 +324,22 @@ export default function AnnoncePage({ id, user, token, onLogin, onRetour }) {
             )}
             {moi && (
               <>
-                <p className="mt-4 text-sm text-ink-soft">C'est ton annonce. Tu la gères depuis ton <a href="/vendeur" className="underline font-semibold text-ink">espace vendeur</a>.</p>
+                <p className="mt-4 text-sm text-ink-soft">C'est ton annonce. Retrouve toutes tes ventes dans ton <a href="/vendeur" className="underline font-semibold text-ink">espace vendeur</a>.</p>
+                {(a.statut === 'active' || a.statut === 'retiree') ? (
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <button type="button" onClick={() => setAModifier(true)} disabled={gestion} className="btn btn-primary flex-1">Modifier</button>
+                    {a.statut === 'active'
+                      ? <button type="button" onClick={() => changerStatut('retiree')} disabled={gestion} className="btn">Retirer de la vente</button>
+                      : <button type="button" onClick={() => changerStatut('active')} disabled={gestion} className="btn">Remettre en vente</button>}
+                    <button type="button" onClick={() => setASupprimer(true)} disabled={gestion} className="btn btn-danger">Supprimer</button>
+                  </div>
+                ) : (
+                  <p className="mt-3 text-sm font-semibold">
+                    {a.statut === 'reservee'
+                      ? <>Une commande est en cours sur cette annonce : réponds-y depuis ton <a href="/vendeur" className="underline">espace vendeur</a>. Elle ne peut pas être supprimée tant que la commande n'est pas terminée.</>
+                      : 'Cette annonce est vendue : elle reste visible pour le suivi de la vente.'}
+                  </p>
+                )}
                 {conversations?.length > 0 && (
                   <div className="mt-4 border-t border-line pt-4">
                     <p className="text-sm font-semibold mb-2">{conversations.length} acheteur{conversations.length > 1 ? 's t\'ont' : ' t\'a'} écrit</p>
@@ -414,6 +453,21 @@ export default function AnnoncePage({ id, user, token, onLogin, onRetour }) {
           token={token} user={user} onLogin={onLogin}
           onClose={() => setAchat(false)}
           onDone={() => setA((x) => ({ ...x, statut: 'reservee' }))} />
+      )}
+      {moi && (
+        <>
+          <ModifierAnnonce annonce={aModifier ? a : null} token={token} onClose={() => setAModifier(false)}
+            onSaved={(upd) => { setA((x) => ({ ...x, ...upd })); setAModifier(false) }} />
+          <Modal open={aSupprimer} onClose={() => setASupprimer(false)} title="Supprimer l'annonce ?">
+            <p className="text-ink-soft">
+              « <strong className="text-ink">{a.nom}</strong> » disparaîtra de la marketplace, avec ses likes et ses conversations. L'article reste dans ta collection.
+            </p>
+            <div className="flex gap-3 justify-end mt-6">
+              <button onClick={() => setASupprimer(false)} className="btn">Garder l'annonce</button>
+              <button onClick={supprimer} disabled={gestion} className="btn bg-down text-white border-down hover:bg-down hover:opacity-90">Supprimer l'annonce</button>
+            </div>
+          </Modal>
+        </>
       )}
     </div>
   )

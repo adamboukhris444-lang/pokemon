@@ -464,7 +464,7 @@ marketRouter.get('/api/annonces', async (req, res) => {
 
 marketRouter.get('/api/annonces/mes', authMiddleware, async (req, res) => {
   try {
-    const { rows } = await pool.query(`${ANNONCE_SELECT} WHERE a.user_id = $1 ORDER BY a.created_at DESC`, [req.user.id])
+    const { rows } = await pool.query(`${ANNONCE_SELECT} WHERE a.user_id = $1 AND a.statut <> 'supprimee' ORDER BY a.created_at DESC`, [req.user.id])
     res.json(rows)
   } catch (err) { fail(res, err, 'Impossible de récupérer tes annonces.') }
 })
@@ -501,7 +501,7 @@ marketRouter.get('/api/annonces/:id', async (req, res, next) => {
   if (!/^\d+$/.test(req.params.id)) return next()
   try {
     const { rows: [a] } = await pool.query(`${ANNONCE_SELECT} WHERE a.id = $1`, [req.params.id])
-    if (!a) throw new HttpError(404, 'Cette annonce n\'existe plus.')
+    if (!a || a.statut === 'supprimee') throw new HttpError(404, 'Cette annonce n\'existe plus.')
     const [vendeur, autres, similaires, cours] = await Promise.all([
       pool.query(
         `SELECT u.id, u.pseudo, u.vendeur_ville, u.vendeur_bio, u.vendeur_depuis, u.created_at, u.reductions_lot,
@@ -614,7 +614,7 @@ marketRouter.patch('/api/annonces/:id', authMiddleware, async (req, res) => {
   try {
     const { rows } = await pool.query('SELECT * FROM annonce WHERE id = $1 AND user_id = $2', [req.params.id, req.user.id])
     const a = rows[0]
-    if (!a) throw new HttpError(404, 'Annonce introuvable.')
+    if (!a || a.statut === 'supprimee') throw new HttpError(404, 'Annonce introuvable.')
     if (a.statut === 'reservee' || a.statut === 'vendue') {
       throw new HttpError(409, 'Cette annonce a une commande : réponds-y depuis l\'onglet Mes ventes.')
     }
@@ -675,13 +675,23 @@ marketRouter.patch('/api/annonces/:id', authMiddleware, async (req, res) => {
   } catch (err) { fail(res, err, 'Impossible de modifier l\'annonce.') }
 })
 
+// Supprimer une annonce. Si une vente passée y renvoie (commande annulée puis
+// annonce remise en vente), on ne peut pas l'effacer sans perdre l'historique
+// de cette vente : elle passe alors en « supprimee », invisible partout.
 marketRouter.delete('/api/annonces/:id', authMiddleware, async (req, res) => {
   try {
-    const { rows } = await pool.query(
-      `DELETE FROM annonce WHERE id = $1 AND user_id = $2 AND statut <> 'reservee' RETURNING id`,
-      [req.params.id, req.user.id]
-    )
-    if (!rows[0]) throw new HttpError(404, 'Annonce introuvable, ou une commande est en cours dessus.')
+    const { rows: [a] } = await pool.query(
+      `SELECT id, statut, EXISTS (SELECT 1 FROM vente v WHERE v.annonce_id = annonce.id) AS a_des_ventes
+       FROM annonce WHERE id = $1 AND user_id = $2`, [req.params.id, req.user.id])
+    if (!a || a.statut === 'supprimee') throw new HttpError(404, 'Annonce introuvable.')
+    if (a.statut === 'reservee') throw new HttpError(409, 'Une commande est en cours sur cette annonce : réponds-y d\'abord depuis ton espace vendeur.')
+    if (a.statut === 'vendue') throw new HttpError(409, 'Cette annonce est vendue : elle reste visible pour le suivi de la vente.')
+    if (a.a_des_ventes) {
+      await pool.query(`UPDATE annonce SET statut = 'supprimee', updated_at = now() WHERE id = $1`, [a.id])
+      await pool.query('DELETE FROM favori WHERE annonce_id = $1', [a.id])
+    } else {
+      await pool.query('DELETE FROM annonce WHERE id = $1', [a.id])
+    }
     res.json({ ok: true })
   } catch (err) { fail(res, err, 'Impossible de supprimer l\'annonce.') }
 })
