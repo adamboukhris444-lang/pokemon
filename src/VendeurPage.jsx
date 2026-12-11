@@ -4,7 +4,7 @@ import { AnnonceCard, ArticleImage, PALIERS_LOT } from './market.jsx'
 import { EngagementVideo } from './SecuritePage.jsx'
 import SuiviColis from './SuiviColis.jsx'
 import ModifierAnnonce from './ModifierAnnonce.jsx'
-import { BadgePaiement, SuiteAchat, SuiteVente, AlertesPanel, NoteVendeur, CompteStripe, useRetourStripe, allerPayer } from './Confiance.jsx'
+import { BadgePaiement, SuiteAchat, SuiteVente, AlertesPanel, BoutonAvis, CompteStripe, useRetourStripe, allerPayer } from './Confiance.jsx'
 
 const STATUT_VENTE = {
   en_attente: { label: 'À confirmer', cls: 'bg-[#fff4cc] text-[#7a5b00]' },
@@ -340,10 +340,12 @@ export default function VendeurPage({ user, token, vendeur, onVendeurChange, onP
               <h1 className="text-4xl sm:text-5xl">Espace vendeur</h1>
               <p className="text-ink-soft mt-2">
                 {pseudoOf(vendeur)}{vendeur.vendeur_ville ? `, ${vendeur.vendeur_ville}` : ''}, vendeur depuis le {new Date(vendeur.vendeur_depuis).toLocaleDateString('fr-FR')}
-                {vendeur.nb_avis > 0 && <> · <NoteVendeur note={vendeur.note_moyenne} nb={vendeur.nb_avis} /></>}
               </p>
             </div>
-            <button onClick={onPublish} className="btn btn-primary self-start md:self-auto">Publier une annonce</button>
+            <div className="flex gap-2 flex-wrap self-start md:self-auto">
+              <BoutonAvis vendeurId={vendeur.id} pseudo={pseudoOf(vendeur)} note={vendeur.note_moyenne} nb={vendeur.nb_avis} />
+              <button onClick={onPublish} className="btn btn-primary">Publier une annonce</button>
+            </div>
           </div>
           {vendeur.en_vacances && (
             <p className="rounded-2xl bg-poke-yellow text-on-accent px-4 py-3 text-sm font-semibold mb-6">

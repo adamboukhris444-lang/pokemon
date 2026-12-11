@@ -4,7 +4,7 @@ import { AnnonceCard, ArticleImage, BuyModal, LotModal, reductionMax, STATUT_ANN
 import { TiroirConversation } from './Messagerie.jsx'
 import { photoProduit } from './CataloguePage.jsx'
 import { urlPhoto } from './PhotosAnnonce.jsx'
-import { NoteVendeur, AvisVendeur } from './Confiance.jsx'
+import { NoteVendeur, AvisVendeur, BoutonAvis } from './Confiance.jsx'
 import ModifierAnnonce from './ModifierAnnonce.jsx'
 import { naviguer } from './route.js'
 
@@ -378,9 +378,10 @@ export default function AnnoncePage({ id, user, token, onLogin, onRetour }) {
                 {v.vendeur_depuis ? `, vend depuis ${new Date(v.vendeur_depuis).toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' })}` : ''}
               </p>
             </div>
+            <BoutonAvis vendeurId={v.id} pseudo={pseudoOf(v)} note={v.note_moyenne} nb={v.nb_avis} className="shrink-0 self-start" />
           </div>
 
-          {v.nb_avis > 0 && <AvisVendeur vendeurId={v.id} />}
+          {v.nb_avis > 0 && <AvisVendeur vendeurId={v.id} pseudo={pseudoOf(v)} />}
 
           <div className="rounded-2xl bg-screen px-5 py-4 text-sm">
             <p className="font-bold">Achat protégé</p>

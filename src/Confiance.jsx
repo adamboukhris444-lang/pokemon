@@ -432,8 +432,9 @@ export function Dac7Admin({ token }) {
   )
 }
 
-// Avis reçus par un vendeur, sur la page d'annonce : les 4 derniers, puis tous.
-export function AvisVendeur({ vendeurId }) {
+// Avis reçus par un vendeur, sur la page d'annonce : les 4 derniers, puis tous
+// dans la fenêtre des avis.
+export function AvisVendeur({ vendeurId, pseudo }) {
   const [avis, setAvis] = useState(null)
   const [tous, setTous] = useState(false)
   useEffect(() => { api(`/api/vendeurs/${vendeurId}/avis`).then(setAvis).catch(() => setAvis([])) }, [vendeurId])
@@ -443,7 +444,7 @@ export function AvisVendeur({ vendeurId }) {
     <div>
       <h2 className="text-lg font-bold mb-2">Avis des acheteurs <span className="text-sm font-semibold text-ink-soft tabular">({avis.length}{commentes ? `, dont ${commentes} commenté${commentes > 1 ? 's' : ''}` : ''})</span></h2>
       <ul className="flex flex-col gap-2">
-        {(tous ? avis : avis.slice(0, 4)).map((a, i) => (
+        {avis.slice(0, 4).map((a, i) => (
           <li key={i} className="panel px-4 py-3 text-sm">
             <div className="flex items-center gap-2">
               <Etoiles value={a.note} taille="text-sm" />
@@ -457,11 +458,88 @@ export function AvisVendeur({ vendeurId }) {
         ))}
       </ul>
       {avis.length > 4 && (
-        <button type="button" onClick={() => setTous(!tous)} className="mt-2 text-sm font-semibold underline underline-offset-2 cursor-pointer">
-          {tous ? 'Voir moins d\'avis' : `Voir les ${avis.length} avis`}
+        <button type="button" onClick={() => setTous(true)} className="mt-2 text-sm font-semibold underline underline-offset-2 cursor-pointer">
+          Lire les {avis.length} avis
         </button>
       )}
+      {tous && <FenetreAvis vendeurId={vendeurId} pseudo={pseudo} onClose={() => setTous(false)} />}
     </div>
+  )
+}
+
+// Bouton « Avis » : ouvre tous les avis d'un membre, avec la répartition des
+// notes et un filtre (par nombre d'étoiles, ou seulement les commentés).
+export function BoutonAvis({ vendeurId, pseudo, note, nb, className = '' }) {
+  const [ouvert, setOuvert] = useState(false)
+  return (
+    <>
+      <button type="button" onClick={() => setOuvert(true)} className={`btn btn-sm ${className}`}
+        aria-label={nb ? `Voir les ${nb} avis` : 'Voir les avis'}>
+        <span className="text-[#d99a00]" aria-hidden>★</span>
+        {nb > 0 ? <span className="tabular">{Number(note).toLocaleString('fr-FR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} · {nb} avis</span> : 'Avis'}
+      </button>
+      {ouvert && <FenetreAvis vendeurId={vendeurId} pseudo={pseudo} onClose={() => setOuvert(false)} />}
+    </>
+  )
+}
+
+function FenetreAvis({ vendeurId, pseudo, onClose }) {
+  const [avis, setAvis] = useState(null)
+  const [filtre, setFiltre] = useState('tous')
+  useEffect(() => { api(`/api/vendeurs/${vendeurId}/avis`).then(setAvis).catch(() => setAvis([])) }, [vendeurId])
+  const liste = avis || []
+  const moyenne = liste.length ? liste.reduce((s, a) => s + a.note, 0) / liste.length : 0
+  const parNote = [5, 4, 3, 2, 1].map((n) => [n, liste.filter((a) => a.note === n).length])
+  const visibles = liste.filter((a) => filtre === 'tous' ? true : filtre === 'commentes' ? a.commentaire : a.note === filtre)
+  const puce = (k, label) => (
+    <button key={k} type="button" onClick={() => setFiltre(k)} aria-pressed={filtre === k}
+      className={`px-3 py-1.5 rounded-full text-sm font-semibold cursor-pointer transition-colors ${filtre === k ? 'bg-ink text-surface' : 'bg-surface border border-line text-ink-soft hover:text-ink'}`}>{label}</button>
+  )
+  return (
+    <Modal open onClose={onClose} title={`Avis sur ${pseudo || 'ce membre'}`}>
+      {!avis ? <div className="skeleton h-40" />
+        : !liste.length ? <p className="text-ink-soft">Pas encore d'avis. Ils arrivent après chaque commande terminée : l'acheteur note de 1 à 5 étoiles, ou 5 étoiles sont données automatiquement s'il ne note pas.</p>
+          : (
+            <div className="flex flex-col gap-4">
+              <div className="flex items-center gap-5">
+                <div className="text-center shrink-0">
+                  <p className="font-display font-extrabold text-4xl tabular">{moyenne.toLocaleString('fr-FR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}</p>
+                  <Etoiles value={Math.round(moyenne)} taille="text-base" />
+                  <p className="text-xs text-ink-soft mt-0.5">{liste.length} avis</p>
+                </div>
+                <ul className="flex-1 flex flex-col gap-1 text-xs tabular">
+                  {parNote.map(([n, c]) => (
+                    <li key={n} className="flex items-center gap-2">
+                      <span className="w-3 text-right">{n}</span><span className="text-[#d99a00]" aria-hidden>★</span>
+                      <span className="flex-1 h-2 rounded-full bg-screen overflow-hidden"><span className="block h-full bg-[#d99a00] rounded-full" style={{ width: `${(c / liste.length) * 100}%` }} /></span>
+                      <span className="w-6 text-right text-ink-soft">{c}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+              <div className="flex flex-wrap gap-2" role="group" aria-label="Filtrer les avis">
+                {puce('tous', `Tous (${liste.length})`)}
+                {puce('commentes', `Avec commentaire (${liste.filter((a) => a.commentaire).length})`)}
+                {parNote.filter(([, c]) => c > 0).map(([n, c]) => puce(n, `${n} ★ (${c})`))}
+              </div>
+              <ul className="flex flex-col gap-2 max-h-[45vh] overflow-y-auto -mx-1 px-1">
+                {visibles.map((a, i) => (
+                  <li key={i} className="rounded-2xl border border-line px-4 py-3 text-sm">
+                    <div className="flex items-center gap-2">
+                      <Etoiles value={a.note} taille="text-sm" />
+                      <strong>{a.auteur || 'Membre'}</strong>
+                      <span className="text-ink-soft text-xs ml-auto">{dateCourte(a.created_at)}</span>
+                    </div>
+                    {a.commentaire ? <p className="mt-1">« {a.commentaire} »</p>
+                      : a.automatique && <p className="text-ink-soft mt-1 italic">{LIBELLE_AUTO}</p>}
+                    <p className="text-xs text-ink-soft mt-0.5">{a.nom}</p>
+                  </li>
+                ))}
+                {!visibles.length && <li className="text-sm text-ink-soft">Aucun avis pour ce filtre.</li>}
+              </ul>
+            </div>
+          )}
+    </Modal>
   )
 }
 
