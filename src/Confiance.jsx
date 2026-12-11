@@ -467,6 +467,55 @@ export function AvisVendeur({ vendeurId, pseudo }) {
   )
 }
 
+// Photo de profil par défaut, comme sur Vinted tant que le membre n'en a pas
+// mis : un rond sombre avec une silhouette grise.
+export function AvatarDefaut({ taille = 'w-12 h-12', className = '' }) {
+  return (
+    <span className={`${taille} rounded-full bg-[#1b1f27] ring-1 ring-white/10 overflow-hidden flex items-end justify-center shrink-0 ${className}`} aria-hidden>
+      <svg viewBox="0 0 48 48" className="w-full h-full">
+        <circle cx="24" cy="19" r="8.5" fill="#8b93a1" />
+        <path d="M7 48c1.5-10 8.5-15.5 17-15.5S39.5 38 41 48Z" fill="#8b93a1" />
+      </svg>
+    </span>
+  )
+}
+
+// Ligne d'étoiles façon Vinted : 5 étoiles grises, remplies en or selon la
+// note moyenne (au dixième près), puis le nombre d'avis. « 0 avis » sinon.
+export function EtoilesAvis({ note, nb, taille = 'text-base', className = '' }) {
+  const pct = nb > 0 ? Math.max(0, Math.min(100, (Number(note) / 5) * 100)) : 0
+  const libelle = nb > 0 ? `${Number(note).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} sur 5, ${nb} avis` : 'Aucun avis'
+  return (
+    <span className={`inline-flex items-center gap-1.5 ${className}`} title={libelle}>
+      <span className={`relative inline-block leading-none tracking-[0.05em] ${taille}`} aria-label={libelle} role="img">
+        <span className="text-ink-soft/55" aria-hidden>★★★★★</span>
+        <span className="absolute inset-0 overflow-hidden whitespace-nowrap text-[#d99a00]" style={{ width: `${pct}%` }} aria-hidden>★★★★★</span>
+      </span>
+      <span className="text-sm text-ink-soft tabular">{nb || 0} avis</span>
+    </span>
+  )
+}
+
+// En-tête du vendeur sur une annonce, comme sur Vinted : photo, pseudo et
+// étoiles ; un clic ouvre tous ses avis.
+export function EnTeteVendeur({ vendeurId, pseudo, note, nb }) {
+  const [ouvert, setOuvert] = useState(false)
+  return (
+    <>
+      <button type="button" onClick={() => setOuvert(true)} aria-label={`Voir les avis sur ${pseudo}`}
+        className="w-full flex items-center gap-3 text-left cursor-pointer group">
+        <AvatarDefaut />
+        <span className="flex-1 min-w-0">
+          <span className="block font-bold truncate group-hover:underline underline-offset-2">{pseudo}</span>
+          <EtoilesAvis note={note} nb={nb} />
+        </span>
+        <span className="text-2xl text-ink-soft group-hover:text-ink transition-colors" aria-hidden>›</span>
+      </button>
+      {ouvert && <FenetreAvis vendeurId={vendeurId} pseudo={pseudo} onClose={() => setOuvert(false)} />}
+    </>
+  )
+}
+
 // Bouton « Avis » : ouvre tous les avis d'un membre, avec la répartition des
 // notes et un filtre (par nombre d'étoiles, ou seulement les commentés).
 export function BoutonAvis({ vendeurId, pseudo, note, nb, className = '' }) {

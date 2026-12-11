@@ -4,7 +4,7 @@ import { AnnonceCard, ArticleImage, BuyModal, LotModal, reductionMax, STATUT_ANN
 import { TiroirConversation } from './Messagerie.jsx'
 import { photoProduit } from './CataloguePage.jsx'
 import { urlPhoto } from './PhotosAnnonce.jsx'
-import { NoteVendeur, AvisVendeur, BoutonAvis } from './Confiance.jsx'
+import { AvisVendeur, EnTeteVendeur } from './Confiance.jsx'
 import ModifierAnnonce from './ModifierAnnonce.jsx'
 import { naviguer } from './route.js'
 
@@ -365,20 +365,16 @@ export default function AnnoncePage({ id, user, token, onLogin, onRetour }) {
           </div>
 
           {/* Vendeur */}
-          <div className="panel p-5 flex items-center gap-4">
-            <span className="w-12 h-12 rounded-full bg-nuit text-poke-yellow font-display font-extrabold text-xl flex items-center justify-center shrink-0" aria-hidden>
-              {pseudoOf(v).slice(0, 1).toUpperCase()}
-            </span>
-            <div className="flex-1 min-w-0">
-              <p className="font-bold">{pseudoOf(v)}</p>
-              {v.nb_avis > 0 && <p className="text-sm text-ink-soft"><NoteVendeur note={v.note_moyenne} nb={v.nb_avis} />{v.nb_litiges_perdus > 0 && `, ${v.nb_litiges_perdus} litige${v.nb_litiges_perdus > 1 ? 's' : ''} perdu${v.nb_litiges_perdus > 1 ? 's' : ''}`}</p>}
+          <div className="panel p-5">
+            <EnTeteVendeur vendeurId={v.id} pseudo={pseudoOf(v)} note={v.note_moyenne} nb={v.nb_avis} />
+            <div className="mt-3 pt-3 border-t border-line">
+              {v.nb_litiges_perdus > 0 && <p className="text-sm text-down font-semibold">{v.nb_litiges_perdus} litige{v.nb_litiges_perdus > 1 ? 's' : ''} perdu{v.nb_litiges_perdus > 1 ? 's' : ''}</p>}
               <p className="text-sm text-ink-soft">
                 {v.nb_ventes > 0 ? `${v.nb_ventes} vente${v.nb_ventes > 1 ? 's' : ''} conclue${v.nb_ventes > 1 ? 's' : ''}` : 'Nouveau vendeur'}
                 {v.vendeur_ville ? `, ${v.vendeur_ville}` : ''}
                 {v.vendeur_depuis ? `, vend depuis ${new Date(v.vendeur_depuis).toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' })}` : ''}
               </p>
             </div>
-            <BoutonAvis vendeurId={v.id} pseudo={pseudoOf(v)} note={v.note_moyenne} nb={v.nb_avis} className="shrink-0 self-start" />
           </div>
 
           {v.nb_avis > 0 && <AvisVendeur vendeurId={v.id} pseudo={pseudoOf(v)} />}
