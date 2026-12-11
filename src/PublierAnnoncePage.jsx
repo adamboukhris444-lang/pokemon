@@ -52,7 +52,7 @@ export default function PublierAnnoncePage({ token, itemId, onPublished, onBack 
   const [items, setItems] = useState(null)
   const [itemSearch, setItemSearch] = useState('')
   const [item, setItem] = useState(null)
-  const [form, setForm] = useState({ nom: '', categorie: '', etat: '', set_extension: '', numero_carte: '', prix: '', description: '', image_url: '', langue: 'Français' })
+  const [form, setForm] = useState({ nom: '', categorie: '', etat: '', set_extension: '', numero_carte: '', prix: '', description: '', image_url: '', langue: 'Français', gradation_societe: '', gradation_note: '' })
   const [photos, setPhotos] = useState([])
   const [engagement, setEngagement] = useState(false)
   const [livraisons, setLivraisons] = useState(['lettre_suivie', 'point_relais', 'colissimo'])
@@ -213,6 +213,21 @@ export default function PublierAnnoncePage({ token, itemId, onPublished, onBack 
                 </Choix>
               </Field>
             </div>
+
+            {form.etat === 'Gradée' && (
+              <div className="grid sm:grid-cols-2 gap-4">
+                <Field label="Société de gradation" htmlFor="p-societe">
+                  <Choix id="p-societe" className="field" name="gradation_societe" value={form.gradation_societe} onChange={handleChange} required>
+                    <option value="">Choisir</option>
+                    {(frais?.societes_gradation || []).map((o) => <option key={o} value={o}>{o}</option>)}
+                  </Choix>
+                </Field>
+                <Field label="Note du boîtier" htmlFor="p-note">
+                  <input id="p-note" className="field tabular" name="gradation_note" inputMode="decimal" placeholder="10, 9,5…"
+                    value={form.gradation_note} onChange={handleChange} required />
+                </Field>
+              </div>
+            )}
 
             <fieldset>
               <legend className="text-sm font-semibold mb-1.5">Modes d'envoi acceptés</legend>

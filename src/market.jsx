@@ -127,6 +127,14 @@ export const lienAnnonce = (id) => `/annonce/${id}`
 
 // Vignette d'annonce, cliquable en entier vers la page de détail (lien étiré
 // sur toute la carte ; le pied de carte reste cliquable au-dessus).
+// État affiché : « PSA 10 » plutôt que « Gradée » quand la note est connue.
+export function etatAffiche(a) {
+  if (a?.etat === 'Gradée' && a.gradation_societe && a.gradation_note != null) {
+    return `Gradée ${a.gradation_societe} ${String(Number(a.gradation_note)).replace('.', ',')}`
+  }
+  return a?.etat || ''
+}
+
 export function AnnonceCard({ a, index = 0, footer, showStatut = false, favori = false }) {
   const st = STATUT_ANNONCE[a.statut]
   const frais = useFrais()
@@ -153,7 +161,7 @@ export function AnnonceCard({ a, index = 0, footer, showStatut = false, favori =
       <div className="p-3 sm:p-4 flex flex-col gap-1.5 sm:gap-2 flex-1">
         <div className="flex items-center gap-2 flex-wrap">
           <CatChip categorie={a.categorie} />
-          {a.etat && <span className="text-xs font-semibold text-ink-soft">{a.etat}</span>}
+          {a.etat && <span className="text-xs font-semibold text-ink-soft">{etatAffiche(a)}</span>}
           {a.langue && a.langue !== 'Français' && (
             <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-[#fde8e8] text-[#9b1c1c]">{a.langue}</span>
           )}
@@ -305,7 +313,7 @@ export function BuyModal({ annonce, token, user, onClose, onDone, onLogin, offre
         <ArticleImage src={annonce.photos?.[0] || annonce.image_url} nom={annonce.nom} alt="" categorie={annonce.categorie} className="w-16 h-20 rounded-lg bg-surface" />
         <div className="min-w-0">
           <p className="font-bold leading-snug">{annonce.nom}</p>
-          <p className="text-sm text-ink-soft">{[annonce.set_extension, annonce.etat, annonce.langue].filter(Boolean).join(', ')}</p>
+          <p className="text-sm text-ink-soft">{[annonce.set_extension, etatAffiche(annonce), annonce.langue].filter(Boolean).join(', ')}</p>
           <p className="font-display font-extrabold text-xl tabular mt-1">
             {euro(prixUnitaire)}
             {offre && <span className="ml-2 text-sm font-semibold text-ink-soft line-through">{euro(annonce.prix)}</span>}
@@ -554,7 +562,7 @@ export function LotModal({ vendeurId, depart, token, user, onClose, onLogin, onD
                     <ArticleImage src={a.photos?.[0] || a.image_url} nom={a.nom} alt="" categorie={a.categorie} className="w-11 h-14 rounded-lg bg-surface shrink-0" />
                     <span className="flex-1 min-w-0">
                       <span className="block font-semibold leading-snug truncate">{a.nom}</span>
-                      <span className="block text-xs text-ink-soft truncate">{[a.set_extension, a.etat, a.langue !== 'Français' && a.langue].filter(Boolean).join(', ')}</span>
+                      <span className="block text-xs text-ink-soft truncate">{[a.set_extension, etatAffiche(a), a.langue !== 'Français' && a.langue].filter(Boolean).join(', ')}</span>
                     </span>
                     <span className="font-bold tabular shrink-0">{euro(a.prix)}</span>
                   </label>

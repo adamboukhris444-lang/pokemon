@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { api, euro, Holo, CatChip, Sparkline, Empty, pseudoOf, Modal, useToast } from './ui.jsx'
-import { AnnonceCard, ArticleImage, BuyModal, LotModal, reductionMax, STATUT_ANNONCE, useFrais, detailPrix, Recapitulatif, Vitrine, CoeurFavori } from './market.jsx'
+import { AnnonceCard, ArticleImage, BuyModal, LotModal, reductionMax, STATUT_ANNONCE, useFrais, detailPrix, Recapitulatif, Vitrine, CoeurFavori, etatAffiche } from './market.jsx'
 import { TiroirConversation } from './Messagerie.jsx'
 import { photoProduit } from './CataloguePage.jsx'
 import { urlPhoto } from './PhotosAnnonce.jsx'
@@ -171,7 +171,8 @@ export default function AnnoncePage({ id, user, token, onLogin, onRetour }) {
   const st = STATUT_ANNONCE[a.statut]
   const v = a.vendeur || {}
   const moi = user?.id === a.user_id
-  const dispo = a.statut === 'active'
+  const absent = a.vendeur_en_vacances && !moi
+  const dispo = a.statut === 'active' && !absent
   const modes = (frais?.livraisons || []).filter((l) => (a.livraisons || []).includes(l.id))
   const d = detailPrix(a.prix, mode, frais)
   const ecart = a.cours ? (a.prix - a.cours.dernier) / a.cours.dernier : null
@@ -240,6 +241,13 @@ export default function AnnoncePage({ id, user, token, onLogin, onRetour }) {
             </button>
             <VentesConclues open={voirVentes} onClose={() => setVoirVentes(false)} ventes={ventesConclues || []} nom={a.nom} langue={a.langue} />
 
+            {absent && a.statut === 'active' && (
+              <p className="mt-5 rounded-2xl bg-screen px-4 py-3 text-sm">
+                🏖️ <strong>{pseudoOf(v)} est en vacances</strong>
+                {a.vendeur_retour ? ` jusqu'au ${new Date(`${a.vendeur_retour}T12:00:00`).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' })}` : ''}.
+                {' '}Cet article ne peut pas être acheté pour l'instant : ajoute-le à tes likes pour le retrouver à son retour.
+              </p>
+            )}
             {dispo && !moi && (
               <>
                 <div className="mt-5">
@@ -305,7 +313,7 @@ export default function AnnoncePage({ id, user, token, onLogin, onRetour }) {
                 )}
               </>
             )}
-            {!dispo && !moi && <p className="mt-4 text-sm font-semibold">Cet article n'est plus disponible.</p>}
+            {!dispo && !moi && !(absent && a.statut === 'active') && <p className="mt-4 text-sm font-semibold">Cet article n'est plus disponible.</p>}
             {!moi && <SignalerAnnonce annonceId={a.id} token={token} user={user} onLogin={onLogin} />}
           </div>
 
@@ -334,7 +342,7 @@ export default function AnnoncePage({ id, user, token, onLogin, onRetour }) {
 
           {/* Détails */}
           <dl className="panel px-5 py-2">
-            <Ligne label="État">{a.etat}</Ligne>
+            <Ligne label="État">{etatAffiche(a)}</Ligne>
             <Ligne label="Langue">{a.langue}</Ligne>
             <Ligne label="Extension">{a.set_extension}</Ligne>
             <Ligne label="Numéro">{a.numero_carte}</Ligne>

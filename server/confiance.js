@@ -12,6 +12,7 @@ import { pool } from './db.js'
 import { authMiddleware } from './auth.js'
 import { recomputeItem } from './recompute.js'
 import { messageSysteme } from './messagerie.js'
+import { envoyerEmail, urlSite } from './email.js'
 
 export const confianceRouter = Router()
 
@@ -89,6 +90,12 @@ export async function ensureConfianceTables() {
   const echeances = () => Promise.all([libererEcheances(), echeancesVendeur()])
   await echeances()
   setInterval(() => echeances().catch(console.error), 3600 * 1000).unref()
+  // Alertes de recherche par e-mail. Les alertes déjà là au déploiement
+  // partent de maintenant, pour ne pas renvoyer tout le catalogue d'un coup.
+  const { rows: [col] } = await pool.query(
+    `SELECT 1 FROM information_schema.columns WHERE table_name = 'recherche' AND column_name = 'email_at'`)
+  if (!col) await pool.query(`ALTER TABLE recherche ADD COLUMN email_at timestamptz; UPDATE recherche SET email_at = now();`)
+  setInterval(() => envoyerAlertesEmail().catch(console.error), 15 * 60 * 1000).unref()
 }
 
 const jours = (n) => `${n} jour${n > 1 ? 's' : ''}`
@@ -353,8 +360,45 @@ async function annoncesActives(exclureUser) {
            (SELECT round(avg(note)::numeric, 1) FROM avis WHERE cible_id = a.user_id) AS vendeur_note,
            (SELECT count(*)::int FROM avis WHERE cible_id = a.user_id) AS vendeur_nb_avis
     FROM annonce a JOIN user_account u ON u.id = a.user_id
-    WHERE a.statut = 'active' AND a.user_id <> $1 ORDER BY a.created_at DESC LIMIT 2000`, [exclureUser ?? 0])
+    WHERE a.statut = 'active' AND a.user_id <> $1
+      AND NOT (u.en_vacances AND (u.vacances_retour IS NULL OR u.vacances_retour >= current_date)) ORDER BY a.created_at DESC LIMIT 2000`, [exclureUser ?? 0])
   return rows
+}
+
+// E-mail des alertes : une fois par passage, chaque membre reçoit un seul
+// e-mail qui liste les annonces mises en ligne depuis le dernier envoi et qui
+// correspondent à l'une de ses alertes. `email_at` sert de repère : une alerte
+// qui vient d'être créée ne renvoie pas les annonces déjà en ligne.
+export async function envoyerAlertesEmail() {
+  const { rows: recherches } = await pool.query(`
+    SELECT r.*, u.email FROM recherche r JOIN user_account u ON u.id = r.user_id
+    WHERE u.notif_email AND u.supprime_at IS NULL`)
+  if (!recherches.length) return 0
+  const annonces = await annoncesActives(0)
+  const parMembre = new Map()
+  for (const r of recherches) {
+    const depuis = new Date(r.email_at || r.created_at)
+    for (const a of annonces) {
+      if (a.user_id === r.user_id || new Date(a.created_at) <= depuis || !correspond(r, a)) continue
+      if (!parMembre.has(r.user_id)) parMembre.set(r.user_id, { email: r.email, annonces: new Map(), ids: [] })
+      const m = parMembre.get(r.user_id)
+      m.annonces.set(a.id, { a, terme: r.terme })
+      m.ids.push(r.id)
+    }
+  }
+  for (const [userId, m] of parMembre) {
+    const liste = [...m.annonces.values()].slice(0, 20)
+    const lignes = liste.map(({ a, terme }) =>
+      `• ${a.nom}${a.set_extension ? ` (${a.set_extension})` : ''} : ${Number(a.prix).toFixed(2).replace('.', ',')} €, alerte « ${terme} »\n  ${urlSite()}/annonce/${a.id}`)
+    const n = m.annonces.size
+    await envoyerEmail({
+      a: m.email,
+      sujet: `PokeStars : ${n} nouvelle${n > 1 ? 's' : ''} annonce${n > 1 ? 's' : ''} pour tes alertes`,
+      texte: `Des annonces correspondent à ce que tu cherches :\n\n${lignes.join('\n')}${n > liste.length ? `\n\n… et ${n - liste.length} autres.` : ''}\n\nGérer tes alertes : ${urlSite()}/marketplace`,
+    })
+    await pool.query('UPDATE recherche SET email_at = now() WHERE user_id = $1', [userId])
+  }
+  return parMembre.size
 }
 
 export async function nbAlertesNouvelles(userId) {

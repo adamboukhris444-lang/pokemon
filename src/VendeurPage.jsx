@@ -211,6 +211,51 @@ function VenteRow({ v, role, onConfirm, onCancel, busy, adresse, onExpedier, onR
   )
 }
 
+// Mode vacances : les annonces disparaissent de la marketplace et ne
+// s'achètent plus, sans rien supprimer. Le mode s'arrête seul après la date de retour.
+const dateLongue = (iso) => new Date(`${iso}T12:00:00`).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' })
+const aujourdhuiIso = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10) }
+
+function ModeVacances({ token, vendeur, onChange }) {
+  const toast = useToast()
+  const [retour, setRetour] = useState(vendeur.vacances_retour || '')
+  const [busy, setBusy] = useState(false)
+  useEffect(() => setRetour(vendeur.vacances_retour || ''), [vendeur.vacances_retour])
+  async function enregistrer(actif) {
+    setBusy(true)
+    try {
+      await api('/api/vendeur/vacances', { token, method: 'PATCH', body: { en_vacances: actif, retour: actif ? retour || null : null } })
+      toast(actif ? 'Mode vacances activé : tes annonces sont masquées' : 'Bon retour ! Tes annonces sont de nouveau en ligne')
+      onChange()
+    } catch (err) { toast(err.message, 'error') } finally { setBusy(false) }
+  }
+  return (
+    <div className="panel p-5 mt-4">
+      <div className="flex flex-col sm:flex-row sm:items-end gap-4">
+        <div className="flex-1">
+          <p className="font-bold">🏖️ Mode vacances</p>
+          <p className="text-sm text-ink-soft mt-0.5">
+            {vendeur.en_vacances
+              ? <>Actif{vendeur.vacances_retour ? <> jusqu'au <strong className="text-ink">{dateLongue(vendeur.vacances_retour)}</strong> inclus</> : ''}. Tes annonces sont masquées et personne ne peut les acheter ni te faire d'offre.</>
+              : 'Tu t\'absentes ? Tes annonces sont masquées le temps de ton absence, sans rien supprimer. Les commandes déjà passées restent à traiter.'}
+          </p>
+        </div>
+        <div className="flex gap-2 items-end">
+          {!vendeur.en_vacances && (
+            <label className="flex flex-col gap-1">
+              <span className="text-xs font-semibold text-ink-soft">Retour le (facultatif)</span>
+              <input type="date" min={aujourdhuiIso()} value={retour} onChange={(e) => setRetour(e.target.value)} className="field" />
+            </label>
+          )}
+          {vendeur.en_vacances
+            ? <button type="button" disabled={busy} onClick={() => enregistrer(false)} className="btn btn-primary">Je suis de retour</button>
+            : <button type="button" disabled={busy} onClick={() => enregistrer(true)} className="btn">Partir en vacances</button>}
+        </div>
+      </div>
+    </div>
+  )
+}
+
 export default function VendeurPage({ user, token, vendeur, onVendeurChange, onPublish, onMarketplace }) {
   const toast = useToast()
   const isVendeur = vendeur?.is_vendeur
@@ -309,6 +354,11 @@ export default function VendeurPage({ user, token, vendeur, onVendeurChange, onP
             </div>
             <button onClick={onPublish} className="btn btn-primary self-start md:self-auto">Publier une annonce</button>
           </div>
+          {vendeur.en_vacances && (
+            <p className="rounded-2xl bg-poke-yellow text-on-accent px-4 py-3 text-sm font-semibold mb-6">
+              🏖️ Mode vacances actif{vendeur.vacances_retour ? ` jusqu'au ${dateLongue(vendeur.vacances_retour)}` : ''} : tes annonces sont masquées de la marketplace. Tu peux le couper en bas de cette page.
+            </p>
+          )}
 
           <CompteStripe key={cleCompte} token={token} />
           {vendeur.plafond && (
@@ -334,6 +384,7 @@ export default function VendeurPage({ user, token, vendeur, onVendeurChange, onP
             ))}
           </div>
           <ReductionsLot token={token} valeur={vendeur.reductions_lot} onChange={onVendeurChange} />
+          <ModeVacances token={token} vendeur={vendeur} onChange={onVendeurChange} />
         </>
       )}
 

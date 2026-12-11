@@ -103,6 +103,34 @@ export async function messageSysteme(db, annonceId, acheteurId, texte) {
   } catch (err) { console.error('[email] suivi :', err.message) }
 }
 
+// E-mail à l'autre membre de la conversation quand on lui écrit ou qu'on lui
+// fait une offre. Pour ne pas le submerger pendant un échange, un message
+// texte ne déclenche un e-mail que s'il n'avait rien de non lu dans ce fil ;
+// une offre ou une réponse à une offre prévient toujours. N'est pas attendu.
+export async function prevenirDestinataire(conversationId, auteurId, { sujet, texte, toujours = false }) {
+  try {
+    const { rows: [r] } = await pool.query(
+      `SELECT u.email, u.notif_email, a.nom, aut.pseudo AS auteur,
+              (SELECT count(*)::int FROM message m WHERE m.conversation_id = c.id AND m.lu_at IS NULL
+                 AND m.auteur_id IS DISTINCT FROM u.id) AS non_lus
+       FROM conversation c JOIN annonce a ON a.id = c.annonce_id
+       JOIN user_account u ON u.id = CASE WHEN c.acheteur_id = $2 THEN c.vendeur_id ELSE c.acheteur_id END
+       LEFT JOIN user_account aut ON aut.id = $2
+       WHERE c.id = $1 AND u.supprime_at IS NULL`, [conversationId, auteurId])
+    if (!r || !r.notif_email) return
+    // Le message qui vient d'être écrit compte déjà parmi les non lus.
+    if (!toujours && r.non_lus > 1) return
+    const qui = r.auteur || 'Un membre'
+    await envoyerEmail({
+      a: r.email,
+      sujet: `PokeStars : ${sujet(qui, r.nom)}`,
+      texte: `${texte(qui, r.nom)}\n\nRépondre : ${urlSite()}/messages/${conversationId}`,
+    })
+  } catch (err) { console.error('[email] message :', err.message) }
+}
+
+const euroTexte = (n) => `${Number(n).toFixed(2).replace('.', ',')} €`
+
 // Offre acceptée encore utilisable par cet acheteur pour cette annonce.
 export async function offreValable(db, offreId, annonceId, acheteurId) {
   const { rows: [o] } = await db.query(
@@ -204,6 +232,10 @@ messagerieRouter.post('/api/conversations/:id/messages', authMiddleware, async (
       [c.id, req.user.id, contenu])
     await pool.query('UPDATE conversation SET updated_at = now() WHERE id = $1', [c.id])
     res.status(201).json(m)
+    prevenirDestinataire(c.id, req.user.id, {
+      sujet: (qui, nom) => `nouveau message de ${qui} sur « ${nom} »`,
+      texte: (qui, nom) => `${qui} t'a écrit à propos de « ${nom} » :\n\n« ${contenu.slice(0, 500)} »`,
+    })
   } catch (err) { fail(res, err, 'Le message n\'a pas pu être envoyé.') }
 })
 
@@ -223,10 +255,13 @@ messagerieRouter.post('/api/conversations/:id/offres', authMiddleware, async (re
   try {
     const offre = await enTransaction(async (db) => {
       const { rows: [c] } = await db.query(
-        `SELECT c.*, a.prix, a.statut AS annonce_statut FROM conversation c JOIN annonce a ON a.id = c.annonce_id
+        `SELECT c.*, a.prix, a.statut AS annonce_statut,
+                (v.en_vacances AND (v.vacances_retour IS NULL OR v.vacances_retour >= current_date)) AS vendeur_absent
+         FROM conversation c JOIN annonce a ON a.id = c.annonce_id JOIN user_account v ON v.id = c.vendeur_id
          WHERE c.id = $1 AND (c.acheteur_id = $2 OR c.vendeur_id = $2) FOR UPDATE OF c`, [req.params.id, req.user.id])
       if (!c) throw new HttpError(404, 'Conversation introuvable.')
       if (c.annonce_statut !== 'active') throw new HttpError(409, 'Cette annonce n\'est plus en vente.')
+      if (c.vendeur_absent) throw new HttpError(409, 'Le vendeur est en vacances : les offres reprendront à son retour.')
       const prix = Number(c.prix)
       if (!(montant > 0)) throw new HttpError(400, 'Indique un montant.')
       if (montant >= prix) throw new HttpError(400, `L'offre doit être inférieure au prix affiché (${prix.toFixed(2).replace('.', ',')} €).`)
@@ -243,6 +278,11 @@ messagerieRouter.post('/api/conversations/:id/offres', authMiddleware, async (re
       return o
     })
     res.status(201).json(offre)
+    prevenirDestinataire(offre.conversation_id, req.user.id, {
+      toujours: true,
+      sujet: (qui, nom) => `${qui} te propose ${euroTexte(offre.montant)} pour « ${nom} »`,
+      texte: (qui, nom) => `${qui} propose ${euroTexte(offre.montant)} pour « ${nom} ». Tu peux accepter, refuser ou faire une contre-offre.`,
+    })
   } catch (err) { fail(res, err, 'L\'offre n\'a pas pu être envoyée.') }
 })
 
@@ -273,6 +313,14 @@ messagerieRouter.post('/api/offres/:id/repondre', authMiddleware, async (req, re
       return maj
     })
     res.json(offre)
+    const acceptee = offre.statut === 'acceptee'
+    prevenirDestinataire(offre.conversation_id, req.user.id, {
+      toujours: true,
+      sujet: (qui, nom) => `offre ${acceptee ? 'acceptée' : 'refusée'} pour « ${nom} »`,
+      texte: (qui, nom) => acceptee
+        ? `${qui} a accepté ton offre de ${euroTexte(offre.montant)} pour « ${nom} ». Elle reste valable ${OFFRE_VALIDITE_H} h.`
+        : `${qui} a refusé ton offre de ${euroTexte(offre.montant)} pour « ${nom} ». Tu peux en proposer une autre.`,
+    })
   } catch (err) { fail(res, err, 'La réponse n\'a pas pu être envoyée.') }
 })
 

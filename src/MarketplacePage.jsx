@@ -14,7 +14,7 @@ const TRIS = {
 
 // Les filtres vivent dans l'adresse (/marketplace?q=dracaufeu&prix_max=50) :
 // une recherche se partage, se met en favori et survit au rechargement.
-const VIDE = { q: '', cat: '', etat: '', langue: '', ext: '', prix_min: '', prix_max: '', livraison: '', sous_cote: '', favoris: '', tri: 'recent' }
+const VIDE = { q: '', cat: '', etat: '', langue: '', ext: '', prix_min: '', prix_max: '', livraison: '', sous_cote: '', favoris: '', gradee: '', societe: '', note_min: '', tri: 'recent' }
 const CLES = Object.keys(VIDE)
 
 function lireUrl() {
@@ -49,7 +49,7 @@ export default function MarketplacePage({ user, token, vendeur, onPublish, onBec
   const [res, setRes] = useState(null)
   const [plus, setPlus] = useState(false)
   const [error, setError] = useState(null)
-  const [panneau, setPanneau] = useState(() => ['etat', 'ext', 'prix_min', 'prix_max', 'livraison'].some((k) => lireUrl()[k]))
+  const [panneau, setPanneau] = useState(() => ['etat', 'ext', 'prix_min', 'prix_max', 'livraison', 'societe', 'note_min'].some((k) => lireUrl()[k]))
   const requete = useRef(0)
 
   const maj = (champs) => setF((x) => ({ ...x, ...champs }))
@@ -99,9 +99,12 @@ export default function MarketplacePage({ user, token, vendeur, onPublish, onBec
     f.prix_max && { label: `Jusqu'à ${f.prix_max} €`, retirer: () => maj({ prix_max: '' }) },
     f.livraison && { label: libelleLivraison(f.livraison), retirer: () => maj({ livraison: '' }) },
     f.sous_cote && { label: 'Sous la cote', retirer: () => maj({ sous_cote: '' }) },
+    f.gradee && { label: '🏆 Gradées', retirer: () => maj({ gradee: '', societe: '', note_min: '' }) },
+    ...liste(f.societe).map((x) => ({ label: x, retirer: () => maj({ societe: basculer(f.societe, x) }) })),
+    f.note_min && { label: `Note ${f.note_min.replace('.', ',')} et +`, retirer: () => maj({ note_min: '' }) },
     f.favoris && { label: '♥ Mes likes', retirer: () => maj({ favoris: '' }) },
   ].filter(Boolean)
-  const nbAvances = ['etat', 'ext', 'langue', 'prix_min', 'prix_max', 'livraison'].filter((k) => f[k]).length
+  const nbAvances = ['etat', 'ext', 'langue', 'prix_min', 'prix_max', 'livraison', 'societe', 'note_min'].filter((k) => f[k]).length
   const filtre = actifs.length > 0 || f.q.trim()
 
   return (
@@ -143,6 +146,7 @@ export default function MarketplacePage({ user, token, vendeur, onPublish, onBec
           </button>
         )}
         <Puce actif={!!f.sous_cote} onClick={() => maj({ sous_cote: f.sous_cote ? '' : '1' })}>📉 Sous la cote</Puce>
+        <Puce actif={!!f.gradee} onClick={() => maj(f.gradee ? { gradee: '', societe: '', note_min: '' } : { gradee: '1' })}>🏆 Gradées</Puce>
         <Puce actif={!f.cat} onClick={() => maj({ cat: '' })}>Tout</Puce>
         {fa?.categories.map((c) => (
           <Puce key={c.valeur} actif={liste(f.cat).includes(c.valeur)} onClick={() => maj({ cat: basculer(f.cat, c.valeur) })}>
@@ -195,6 +199,24 @@ export default function MarketplacePage({ user, token, vendeur, onPublish, onBec
                     {x.valeur} <span className="opacity-60 tabular">{x.n}</span>
                   </Puce>
                 ))}
+              </div>
+            </fieldset>
+          )}
+          {(f.gradee || fa.societes?.length > 0) && (
+            <fieldset className="sm:col-span-2 lg:col-span-4">
+              <legend className="text-sm font-semibold mb-2">Cartes gradées</legend>
+              <div className="flex flex-wrap items-center gap-2">
+                {(fa.societes || []).map((x) => (
+                  <Puce key={x.valeur} actif={liste(f.societe).includes(x.valeur)}
+                    onClick={() => maj({ gradee: '1', societe: basculer(f.societe, x.valeur) })}>
+                    {x.valeur} <span className="opacity-60 tabular">{x.n}</span>
+                  </Puce>
+                ))}
+                <label className="sr-only" htmlFor="mk-note">Note minimale</label>
+                <Choix id="mk-note" value={f.note_min} onChange={(e) => maj({ note_min: e.target.value, gradee: e.target.value ? '1' : f.gradee })} className="field w-44">
+                  <option value="">Toutes les notes</option>
+                  {['10', '9.5', '9', '8', '7'].map((n) => <option key={n} value={n}>{n === '10' ? '10 uniquement' : `${n.replace('.', ',')} et plus`}</option>)}
+                </Choix>
               </div>
             </fieldset>
           )}
