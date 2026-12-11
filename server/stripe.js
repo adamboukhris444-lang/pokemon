@@ -235,8 +235,15 @@ stripeRouter.post('/api/ventes/:id/payer', authMiddleware, async (req, res) => {
       : [v]
     const somme = (k) => ventes.reduce((s, x) => s + Number(x[k] || 0), 0)
     const lignes = ventes.map((x) => ({ nom: x.nom, montant: x.prix }))
-    if (somme('frais_port') > 0) lignes.push({ nom: 'Livraison', montant: somme('frais_port') })
-    if (somme('commission') > 0) lignes.push({ nom: 'Protection acheteur PokeStars', montant: somme('commission') })
+    const remise = somme('remise')
+    if (remise > 0) {
+      // Code promo : il porte sur la livraison et la protection, jamais sur le prix des articles.
+      const nets = Math.round((somme('frais_port') + somme('commission') - remise) * 100) / 100
+      if (nets > 0) lignes.push({ nom: `Livraison et protection acheteur (code ${v.code_promo} : -${remise.toFixed(2).replace('.', ',')} €)`, montant: nets })
+    } else {
+      if (somme('frais_port') > 0) lignes.push({ nom: 'Livraison', montant: somme('frais_port') })
+      if (somme('commission') > 0) lignes.push({ nom: 'Protection acheteur PokeStars', montant: somme('commission') })
+    }
     const s = await stripe('POST', '/checkout/sessions', {
       mode: 'payment',
       customer_email: v.email,

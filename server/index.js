@@ -20,6 +20,8 @@ import { syncCotesCollection, completerRaretes } from './sync-cotes.js'
 import { photosRouter } from './photos.js'
 import { rachatRouter, ensureRachatTables } from './rachat.js'
 import { confianceRouter, ensureConfianceTables } from './confiance.js'
+import { notificationsRouter, ensureNotificationsTables } from './notifications.js'
+import { promoRouter, ensurePromoTables } from './promo.js'
 import { stripeRouter, ensureStripeTables, apresAction, webhookStripe } from './stripe.js'
 import { videosRouter, ensureVideosTables } from './videos.js'
 import { whatsappActif } from './whatsapp.js'
@@ -85,6 +87,8 @@ app.use(compteRouter)
 app.use(aideRouter)
 app.use(marketRouter)
 app.use(confianceRouter)
+app.use(notificationsRouter)
+app.use(promoRouter)
 app.use(cartesRouter)
 app.use(portefeuilleRouter)
 app.use(cataloguePrixRouter)
@@ -183,7 +187,7 @@ async function ensureTables() {
   `)
 }
 
-ensureTables().then(ensureMarketTables).then(ensureCompteTables).then(ensureCartesTables).then(ensurePortefeuilleTables).then(ensureCataloguePrixTables).then(ensureMessagerieTables).then(ensureConfianceTables).then(ensureVideosTables).then(ensureStripeTables).then(ensureRachatTables).then(ensureCardmarketTables).then(planifierCardmarket).then(ensureGuideTables).then(planifierGuide).catch(console.error)
+ensureTables().then(ensureMarketTables).then(ensureNotificationsTables).then(ensurePromoTables).then(ensureCompteTables).then(ensureCartesTables).then(ensurePortefeuilleTables).then(ensureCataloguePrixTables).then(ensureMessagerieTables).then(ensureConfianceTables).then(ensureVideosTables).then(ensureStripeTables).then(ensureRachatTables).then(ensureCardmarketTables).then(planifierCardmarket).then(ensureGuideTables).then(planifierGuide).catch(console.error)
 
 async function fetchFrenchName(speciesUrl) {
   try {

@@ -17,6 +17,8 @@ import { LIVRAISONS, LIVRAISONS_PAR_DEFAUT, COMMISSION, detailPrix, detailLot, r
 import { calculerIndice, variationsProduit } from './indice.js'
 import { messageSysteme, offreValable, blocageEntre, MSG_BLOCAGE } from './messagerie.js'
 import { photosValides, MAX_PHOTOS } from './photos.js'
+import { compterVue, prevenirBaissePrix } from './notifications.js'
+import { calculerRemise, appliquerRemise, ErreurCode } from './promo.js'
 import { STRIPE_ACTIF, solderSessionAvantAnnulation } from './stripe.js'
 import { REPUTATION_SQL, plafondVendeur, nbAlertesNouvelles, VENTES_POUR_LEVER_PLAFOND, JOURS_CONFIRMATION, JOURS_ENVOI } from './confiance.js'
 
@@ -502,6 +504,9 @@ marketRouter.get('/api/annonces/:id', async (req, res, next) => {
   try {
     const { rows: [a] } = await pool.query(`${ANNONCE_SELECT} WHERE a.id = $1`, [req.params.id])
     if (!a || a.statut === 'supprimee') throw new HttpError(404, 'Cette annonce n\'existe plus.')
+    const membre = membreFacultatif(req)
+    // Comme sur Vinted, le vendeur voit combien de membres ont regardé son annonce.
+    await compterVue(req, a, membre)
     const [vendeur, autres, similaires, cours] = await Promise.all([
       pool.query(
         `SELECT u.id, u.pseudo, u.vendeur_ville, u.vendeur_bio, u.vendeur_depuis, u.created_at, u.reductions_lot,
@@ -521,7 +526,6 @@ marketRouter.get('/api/annonces/:id', async (req, res, next) => {
     ])
     const ventes = cours.rows.map((v) => Number(v.prix))
     // Membre connecté bloqué par le vendeur (ou l'inverse) : la page le dit au lieu de proposer l'achat.
-    const membre = membreFacultatif(req)
     const bloque = membre && membre.id !== a.user_id ? await blocageEntre(pool, membre.id, a.user_id) : false
     res.json({
       ...a,
@@ -672,6 +676,8 @@ marketRouter.patch('/api/annonces/:id', authMiddleware, async (req, res) => {
        identite.length ? produitKey(d) : a.produit_key]
     )
     res.json(upd.rows[0])
+    // Prix baissé : les membres qui ont liké l'annonce sont prévenus, comme sur Vinted.
+    prevenirBaissePrix(upd.rows[0], a.prix)
   } catch (err) { fail(res, err, 'Impossible de modifier l\'annonce.') }
 })
 
@@ -729,6 +735,10 @@ marketRouter.post('/api/annonces/:id/acheter', authMiddleware, async (req, res) 
         await db.query(`UPDATE offre SET statut = 'utilisee' WHERE id = $1`, [o.id])
       }
       const frais = detailPrix(prix, mode)
+      // Code promo : vérifié avant de réserver, appliqué une fois la commande créée.
+      const promo = req.body?.code_promo
+        ? await codePromo(db, req.body.code_promo, req.user.id, { articles: prix, port: frais.livraison, commission: frais.commission })
+        : null
       await db.query(`UPDATE annonce SET statut = 'reservee', updated_at = now() WHERE id = $1`, [a.id])
       const ins = await db.query(
         `INSERT INTO vente (annonce_id, vendeur_id, acheteur_id, produit_key, nom, categorie, set_extension,
@@ -741,14 +751,23 @@ marketRouter.post('/api/annonces/:id/acheter', authMiddleware, async (req, res) 
          // Avec Stripe, la commande attend le paiement de l'acheteur ; sinon le séquestre est simulé.
          STRIPE_ACTIF ? 'a_payer' : 'bloque', adresse]
       )
+      if (promo) await appliquerRemise(db, promo, req.user.id, ins.rows)
       await messageSysteme(db, a.id, req.user.id,
-        `Commande passée à ${prix.toFixed(2).replace('.', ',')} €. Le vendeur doit la confirmer depuis son espace vendeur. `
+        `Commande passée à ${prix.toFixed(2).replace('.', ',')} €.${promo ? ` Code promo ${promo.code} : -${promo.remise.toFixed(2).replace('.', ',')} € pris en charge par PokeStars.` : ''} Le vendeur doit la confirmer depuis son espace vendeur. `
         + 'Règles de sécurité : le vendeur filme l\'emballage et l\'envoi, l\'acheteur filme l\'ouverture du colis en une seule prise.')
       return ins.rows[0]
     })
     res.status(201).json(vente)
   } catch (err) { fail(res, err, 'Impossible de passer la commande.') }
 })
+
+// Code promo d'une commande, avec l'erreur rendue lisible par l'acheteur.
+async function codePromo(db, code, userId, montants) {
+  try { return await calculerRemise(db, code, userId, montants) } catch (e) {
+    if (e instanceof ErreurCode) throw new HttpError(400, e.message)
+    throw e
+  }
+}
 
 // Refuse une commande chez un vendeur parti en vacances.
 export async function verifierPasEnVacances(db, vendeurId) {
@@ -830,6 +849,9 @@ marketRouter.post('/api/lots', authMiddleware, async (req, res) => {
       const { rows: [vendeur] } = await db.query('SELECT reductions_lot FROM user_account WHERE id = $1', [vendeurId])
       const pct = reductionPour(vendeur?.reductions_lot, annonces.length)
       const d = detailLot(annonces.map((a) => a.prix), mode, pct)
+      const promo = req.body?.code_promo
+        ? await codePromo(db, req.body.code_promo, req.user.id, { articles: d.articles, port: d.livraison, commission: d.commission })
+        : null
       const { rows: [lot] } = await db.query(
         `INSERT INTO lot (acheteur_id, vendeur_id, nb, sous_total, reduction_pct, reduction, mode_livraison, frais_port, commission, total)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
@@ -854,6 +876,11 @@ marketRouter.post('/api/lots', authMiddleware, async (req, res) => {
           + `${pct ? `, avec ${pct} % de réduction` : ''} : ${part.prix.toFixed(2).replace('.', ',')} € pour cet article. `
           + 'Le vendeur confirme chaque article depuis son espace vendeur et les envoie dans un seul colis. '
           + 'Règles de sécurité : le vendeur filme l\'emballage et l\'envoi, l\'acheteur filme l\'ouverture du colis en une seule prise.')
+      }
+      if (promo) {
+        await appliquerRemise(db, promo, req.user.id, ventes)
+        const { rows: [maj] } = await db.query('UPDATE lot SET total = total - $2 WHERE id = $1 RETURNING *', [lot.id, promo.remise])
+        Object.assign(lot, maj)
       }
       return { lot, ventes, paiement, vente_id: ventes[0].id }
     })

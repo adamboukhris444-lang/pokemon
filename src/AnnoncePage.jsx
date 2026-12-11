@@ -324,7 +324,10 @@ export default function AnnoncePage({ id, user, token, onLogin, onRetour }) {
             )}
             {moi && (
               <>
-                <p className="mt-4 text-sm text-ink-soft">C'est ton annonce. Retrouve toutes tes ventes dans ton <a href="/vendeur" className="underline font-semibold text-ink">espace vendeur</a>.</p>
+                <p className="mt-4 text-sm font-semibold tabular">
+                  👁 {a.nb_vues || 0} vue{a.nb_vues > 1 ? 's' : ''} · ♥ {a.nb_favoris || 0} favori{a.nb_favoris > 1 ? 's' : ''}
+                </p>
+                <p className="mt-1 text-sm text-ink-soft">C'est ton annonce. Retrouve toutes tes ventes dans ton <a href="/vendeur" className="underline font-semibold text-ink">espace vendeur</a>.</p>
                 {(a.statut === 'active' || a.statut === 'retiree') ? (
                   <div className="mt-3 flex flex-wrap gap-2">
                     <button type="button" onClick={() => setAModifier(true)} disabled={gestion} className="btn btn-primary flex-1">Modifier</button>

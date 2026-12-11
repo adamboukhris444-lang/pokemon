@@ -15,6 +15,7 @@ import { Router } from 'express'
 import { pool } from './db.js'
 import { authMiddleware } from './auth.js'
 import { envoyerEmail, urlSite } from './email.js'
+import { notifier } from './notifications.js'
 
 export const messagerieRouter = Router()
 
@@ -89,6 +90,12 @@ export async function messageSysteme(db, annonceId, acheteurId, texte) {
   if (!c) return
   await db.query(`INSERT INTO message (conversation_id, type, contenu) VALUES ($1, 'systeme', $2)`, [c.id, texte])
   await db.query('UPDATE conversation SET updated_at = now() WHERE id = $1', [c.id])
+  // La cloche des deux membres : suivi de la commande, comme sur Vinted.
+  const { rows: [conv] } = await db.query(
+    `SELECT c.acheteur_id, c.vendeur_id, a.nom FROM conversation c JOIN annonce a ON a.id = c.annonce_id WHERE c.id = $1`, [c.id])
+  for (const uid of [conv.acheteur_id, conv.vendeur_id]) {
+    await notifier(db, uid, { type: 'commande', texte: `« ${conv.nom} » : ${texte}`, lien: `/messages/${c.id}` })
+  }
   // Suivi par e-mail : acheteur et vendeur sont prévenus, sauf s'ils l'ont
   // désactivé dans « Mon compte ». L'envoi n'est pas attendu.
   try {
@@ -110,17 +117,20 @@ export async function messageSysteme(db, annonceId, acheteurId, texte) {
 export async function prevenirDestinataire(conversationId, auteurId, { sujet, texte, toujours = false }) {
   try {
     const { rows: [r] } = await pool.query(
-      `SELECT u.email, u.notif_email, a.nom, aut.pseudo AS auteur,
+      `SELECT u.id, u.email, u.notif_email, a.nom, aut.pseudo AS auteur,
               (SELECT count(*)::int FROM message m WHERE m.conversation_id = c.id AND m.lu_at IS NULL
                  AND m.auteur_id IS DISTINCT FROM u.id) AS non_lus
        FROM conversation c JOIN annonce a ON a.id = c.annonce_id
        JOIN user_account u ON u.id = CASE WHEN c.acheteur_id = $2 THEN c.vendeur_id ELSE c.acheteur_id END
        LEFT JOIN user_account aut ON aut.id = $2
        WHERE c.id = $1 AND u.supprime_at IS NULL`, [conversationId, auteurId])
-    if (!r || !r.notif_email) return
+    if (!r) return
+    const qui = r.auteur || 'Un membre'
+    // Offre ou réponse à une offre : aussi dans la cloche (un message texte a déjà son compteur).
+    if (toujours) await notifier(pool, r.id, { type: 'offre', texte: texte(qui, r.nom), lien: `/messages/${conversationId}` })
+    if (!r.notif_email) return
     // Le message qui vient d'être écrit compte déjà parmi les non lus.
     if (!toujours && r.non_lus > 1) return
-    const qui = r.auteur || 'Un membre'
     await envoyerEmail({
       a: r.email,
       sujet: `PokeStars : ${sujet(qui, r.nom)}`,
@@ -400,11 +410,21 @@ messagerieRouter.get('/api/favoris', authMiddleware, async (req, res) => {
 
 messagerieRouter.post('/api/annonces/:id/favori', authMiddleware, async (req, res) => {
   try {
-    const { rows: [a] } = await pool.query('SELECT user_id FROM annonce WHERE id = $1', [req.params.id])
+    const { rows: [a] } = await pool.query('SELECT id, user_id, nom FROM annonce WHERE id = $1', [req.params.id])
     if (!a) throw new HttpError(404, 'Cette annonce n\'existe plus.')
     if (a.user_id === req.user.id) throw new HttpError(400, 'Tu ne peux pas mettre ta propre annonce en favori.')
-    await pool.query('INSERT INTO favori (user_id, annonce_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [req.user.id, req.params.id])
+    const { rowCount } = await pool.query('INSERT INTO favori (user_id, annonce_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [req.user.id, req.params.id])
     res.json({ favori: true })
+    // Comme sur Vinted, le vendeur voit qui aime son article. Un like retiré puis
+    // remis le même jour ne le prévient pas deux fois.
+    if (rowCount) {
+      const { rows: [u] } = await pool.query('SELECT pseudo FROM user_account WHERE id = $1', [req.user.id])
+      const texteNotif = `${u?.pseudo || 'Un membre'} a ajouté « ${a.nom} » à ses favoris.`
+      const { rows: deja } = await pool.query(
+        `SELECT 1 FROM notification WHERE user_id = $1 AND type = 'favori' AND texte = $2 AND created_at > now() - interval '1 day'`,
+        [a.user_id, texteNotif])
+      if (!deja.length) await notifier(pool, a.user_id, { type: 'favori', texte: texteNotif, lien: `/annonce/${a.id}` })
+    }
   } catch (err) { fail(res, err, 'Impossible d\'ajouter ce favori.') }
 })
 

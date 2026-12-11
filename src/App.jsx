@@ -11,6 +11,7 @@ import MarketplacePage from './MarketplacePage.jsx'
 import VendeurPage from './VendeurPage.jsx'
 import PublierAnnoncePage from './PublierAnnoncePage.jsx'
 import MessagesPage, { useNonLus } from './Messagerie.jsx'
+import Cloche from './Notifications.jsx'
 import SecuritePage from './SecuritePage.jsx'
 import VerificationsPage from './VerificationsPage.jsx'
 import RachatPage from './RachatPage.jsx'
@@ -671,6 +672,7 @@ function Shell() {
 
           <div className="shrink-0 flex items-center gap-1.5 ml-auto">
             <ThemeSwitcher />
+            {user && <Cloche token={token} />}
             {user && <BoutonLikes actif={page === 'likes'} />}
             {user && <BoutonPortefeuille actif={page === 'portefeuille'} />}
             {user && (

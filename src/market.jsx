@@ -256,14 +256,62 @@ export function AdresseLivraison({ value, onChange, relais = false }) {
   )
 }
 
-export function Recapitulatif({ d, className = '' }) {
+export function Recapitulatif({ d, promo = null, className = '' }) {
   return (
     <dl className={`grid grid-cols-[1fr_auto] gap-y-1.5 text-sm tabular ${className}`}>
       <dt className="text-ink-soft">Article</dt><dd className="text-right">{euro(d.article)}</dd>
       <dt className="text-ink-soft">Livraison{d.livraison ? `, ${d.livraison.label.toLowerCase()}` : ''}</dt><dd className="text-right">{d.port ? euro(d.port) : 'Gratuit'}</dd>
       <dt className="text-ink-soft" title="Couvre le remboursement si l'article n'arrive pas ou ne correspond pas à l'annonce">Protection acheteur</dt><dd className="text-right">{euro(d.commission)}</dd>
-      <dt className="font-bold pt-2 border-t border-line">Total</dt><dd className="text-right font-display font-extrabold text-lg pt-1.5 border-t border-line">{euro(d.total)}</dd>
+      {promo && <><dt className="text-up font-semibold">Code {promo.code}</dt><dd className="text-right text-up font-semibold">-{euro(promo.remise)}</dd></>}
+      <dt className="font-bold pt-2 border-t border-line">Total</dt><dd className="text-right font-display font-extrabold text-lg pt-1.5 border-t border-line">{euro(totalApresPromo(d, promo))}</dd>
     </dl>
+  )
+}
+
+const totalApresPromo = (d, promo) => arrondi(d.total - (promo?.remise || 0))
+
+// Code promo, comme les bons de réduction Vinted : vérifié par le serveur
+// pour la commande en cours, et revérifié si la livraison change.
+function CodePromo({ token, montants, valeur, onChange }) {
+  const [ouvert, setOuvert] = useState(false)
+  const [saisie, setSaisie] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [erreur, setErreur] = useState(null)
+  const cle = `${montants.articles}|${montants.port}|${montants.commission}`
+
+  async function verifier(code) {
+    setBusy(true); setErreur(null)
+    try {
+      onChange(await api('/api/codes-promo/verifier', { token, method: 'POST', body: { code, ...montants } }))
+      setOuvert(false)
+    } catch (e) { setErreur(e.message); onChange(null) } finally { setBusy(false) }
+  }
+  // La livraison change : la remise peut changer (livraison offerte, plafond).
+  useEffect(() => { if (valeur) verifier(valeur.code) }, [cle]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  if (valeur) {
+    return (
+      <div className="flex items-center justify-between gap-3 rounded-2xl bg-screen px-4 py-3 text-sm">
+        <span>🎟️ <strong>{valeur.code}</strong> : {valeur.libelle}, soit <strong className="text-up">-{euro(valeur.remise)}</strong>
+          {valeur.plafonnee && <span className="block text-xs text-ink-soft">Remise limitée au montant de la livraison et de la protection acheteur.</span>}
+        </span>
+        <button type="button" onClick={() => { onChange(null); setSaisie('') }} className="text-sm font-semibold underline underline-offset-2 cursor-pointer shrink-0">Retirer</button>
+      </div>
+    )
+  }
+  if (!ouvert) {
+    return <button type="button" onClick={() => setOuvert(true)} className="text-sm font-semibold underline underline-offset-2 self-start cursor-pointer">🎟️ J'ai un code promo</button>
+  }
+  return (
+    <form onSubmit={(e) => { e.preventDefault(); if (saisie.trim()) verifier(saisie) }}>
+      <label htmlFor="code-promo" className="block text-sm font-semibold mb-1.5">Code promo</label>
+      <div className="flex gap-2">
+        <input id="code-promo" autoFocus value={saisie} onChange={(e) => setSaisie(e.target.value.toUpperCase())} maxLength={30}
+          autoComplete="off" spellCheck={false} placeholder="BIENVENUE" className="field flex-1 uppercase tracking-wide" />
+        <button disabled={busy || !saisie.trim()} className="btn shrink-0">{busy ? '…' : 'Appliquer'}</button>
+      </div>
+      {erreur && <p className="text-down text-sm font-semibold mt-1.5">{erreur}</p>}
+    </form>
   )
 }
 
@@ -278,6 +326,7 @@ export function BuyModal({ annonce, token, user, onClose, onDone, onLogin, offre
   const [done, setDone] = useState(null)
   const [redirection, setRedirection] = useState(false)
   const [adresse, setAdresse] = useState(ADRESSE_VIDE)
+  const [promo, setPromo] = useState(null)
   // Dernière adresse utilisée : préremplie pour ne pas la ressaisir à chaque achat.
   useEffect(() => {
     if (!token) return
@@ -293,7 +342,7 @@ export function BuyModal({ annonce, token, user, onClose, onDone, onLogin, offre
     const bouton = e?.currentTarget
     setBusy(true); setError(null)
     try {
-      const vente = await api(`/api/annonces/${annonce.id}/acheter`, { token, method: 'POST', body: { message, livraison: mode, offre_id: offre?.id, engagement_video: engagement, adresse: aExpedier ? adresse : undefined } })
+      const vente = await api(`/api/annonces/${annonce.id}/acheter`, { token, method: 'POST', body: { message, livraison: mode, offre_id: offre?.id, engagement_video: engagement, adresse: aExpedier ? adresse : undefined, code_promo: promo?.code } })
       onDone?.(annonce)
       // Paiement en ligne actif : direction la page de paiement Stripe.
       if (vente.paiement === 'a_payer') {
@@ -344,7 +393,8 @@ export function BuyModal({ annonce, token, user, onClose, onDone, onLogin, offre
         <div className="flex flex-col gap-4">
           <ChoixLivraison annonce={annonce} frais={frais} value={mode} onChange={setMode} />
           {aExpedier && <AdresseLivraison value={adresse} onChange={setAdresse} relais={mode === 'point_relais'} />}
-          {frais && <Recapitulatif d={d} className="rounded-2xl border border-line p-4" />}
+          {frais && <CodePromo token={token} montants={{ articles: d.article, port: d.port, commission: d.commission }} valeur={promo} onChange={setPromo} />}
+          {frais && <Recapitulatif d={d} promo={promo} className="rounded-2xl border border-line p-4" />}
           <div>
             <label className="block text-sm font-semibold mb-1.5" htmlFor="buy-msg">Message au vendeur <span className="font-normal text-ink-soft">(facultatif)</span></label>
             <textarea id="buy-msg" className="field resize-none" rows={2} value={message} onChange={(e) => setMessage(e.target.value)}
@@ -353,7 +403,7 @@ export function BuyModal({ annonce, token, user, onClose, onDone, onLogin, offre
           {error && <p className="text-down text-sm font-semibold">{error}</p>}
           <EngagementVideo action="acheter" checked={engagement} onChange={setEngagement} />
           <button onClick={commander} disabled={busy || !mode || !frais || !engagement || (aExpedier && !adresseComplete(adresse))} className="btn btn-primary w-full">
-            {redirection ? 'Redirection vers le paiement sécurisé…' : busy ? 'Réservation…' : `Commander pour ${euro(d.total)}`}
+            {redirection ? 'Redirection vers le paiement sécurisé…' : busy ? 'Réservation…' : `Commander pour ${euro(totalApresPromo(d, promo))}`}
           </button>
           <p className="text-xs text-ink-soft text-center">L'article est réservé à ton nom jusqu'à la réponse du vendeur. Ton paiement reste bloqué chez PokeStars et n'est versé au vendeur qu'après ta confirmation de réception.</p>
         </div>
@@ -474,6 +524,7 @@ export function LotModal({ vendeurId, depart, token, user, onClose, onLogin, onD
   const [redirection, setRedirection] = useState(false)
   const [error, setError] = useState(null)
   const [done, setDone] = useState(null)
+  const [promo, setPromo] = useState(null)
 
   useEffect(() => {
     api(`/api/vendeurs/${vendeurId}`).then(setVendeur).catch((e) => setErreurChargement(e.message))
@@ -505,7 +556,7 @@ export function LotModal({ vendeurId, depart, token, user, onClose, onLogin, onD
     try {
       const r = await api('/api/lots', { token, method: 'POST', body: {
         annonces: selection.map((a) => a.id), livraison: modeValide, message, engagement_video: engagement,
-        adresse: aExpedier ? adresse : undefined } })
+        adresse: aExpedier ? adresse : undefined, code_promo: promo?.code } })
       onDone?.(selection.map((a) => a.id))
       if (r.paiement === 'a_payer') {
         setRedirection(true)
@@ -599,8 +650,10 @@ export function LotModal({ vendeurId, depart, token, user, onClose, onLogin, onD
             {d.reduction > 0 && <><dt className="text-up font-semibold">Réduction lot (-{pct} %)</dt><dd className="text-right text-up font-semibold">-{euro(d.reduction)}</dd></>}
             <dt className="text-ink-soft">Livraison{d.livraison ? `, ${d.livraison.label.toLowerCase()}` : ''}</dt><dd className="text-right">{d.port ? euro(d.port) : 'Gratuit'}</dd>
             <dt className="text-ink-soft">Protection acheteur</dt><dd className="text-right">{euro(d.commission)}</dd>
-            <dt className="font-bold pt-2 border-t border-line">Total</dt><dd className="text-right font-display font-extrabold text-lg pt-1.5 border-t border-line">{euro(d.total)}</dd>
+            {promo && <><dt className="text-up font-semibold">Code {promo.code}</dt><dd className="text-right text-up font-semibold">-{euro(promo.remise)}</dd></>}
+            <dt className="font-bold pt-2 border-t border-line">Total</dt><dd className="text-right font-display font-extrabold text-lg pt-1.5 border-t border-line">{euro(totalApresPromo(d, promo))}</dd>
           </dl>
+          <CodePromo token={token} montants={{ articles: d.article, port: d.port, commission: d.commission }} valeur={promo} onChange={setPromo} />
           <div>
             <label className="block text-sm font-semibold mb-1.5" htmlFor="lot-msg">Message au vendeur <span className="font-normal text-ink-soft">(facultatif)</span></label>
             <textarea id="lot-msg" className="field resize-none" rows={2} value={message} onChange={(e) => setMessage(e.target.value)} />
@@ -608,7 +661,7 @@ export function LotModal({ vendeurId, depart, token, user, onClose, onLogin, onD
           {error && <p className="text-down text-sm font-semibold">{error}</p>}
           <EngagementVideo action="acheter" checked={engagement} onChange={setEngagement} />
           <button onClick={commander} disabled={busy || !modeValide || !engagement || (aExpedier && !adresseComplete(adresse))} className="btn btn-primary w-full">
-            {redirection ? 'Redirection vers le paiement sécurisé…' : busy ? 'Réservation…' : `Commander le lot pour ${euro(d.total)}`}
+            {redirection ? 'Redirection vers le paiement sécurisé…' : busy ? 'Réservation…' : `Commander le lot pour ${euro(totalApresPromo(d, promo))}`}
           </button>
           <p className="text-xs text-ink-soft text-center">Un seul paiement, bloqué chez PokeStars jusqu'à la réception. Si un article n'est pas conforme, tu es remboursé de sa part.</p>
         </div>

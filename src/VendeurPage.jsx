@@ -416,6 +416,9 @@ export default function VendeurPage({ user, token, vendeur, onVendeurChange, onP
             {annonces.map((a, i) => (
               <AnnonceCard key={a.id} a={{ ...a, pseudo: null }} index={i} showStatut footer={
                 <div className="flex gap-2 flex-wrap pt-2 border-t border-line mt-1">
+                  <p className="w-full text-xs text-ink-soft tabular" title="Vues de membres et visiteurs (une par personne et par jour), et favoris">
+                    👁 {a.nb_vues || 0} vue{a.nb_vues > 1 ? 's' : ''} · ♥ {a.nb_favoris || 0} favori{a.nb_favoris > 1 ? 's' : ''}
+                  </p>
                   {a.statut === 'active' && <>
                     <button onClick={() => setAModifier(a)} className="btn btn-sm flex-1">Modifier</button>
                     <button onClick={() => patchAnnonce(a, { statut: 'retiree' }, 'Annonce retirée de la vente')} className="btn btn-sm btn-ghost">Retirer</button>

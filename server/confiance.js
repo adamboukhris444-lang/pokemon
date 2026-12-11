@@ -13,6 +13,7 @@ import { authMiddleware } from './auth.js'
 import { recomputeItem } from './recompute.js'
 import { messageSysteme } from './messagerie.js'
 import { envoyerEmail, urlSite } from './email.js'
+import { notifier } from './notifications.js'
 
 export const confianceRouter = Router()
 
@@ -371,8 +372,8 @@ async function annoncesActives(exclureUser) {
 // qui vient d'être créée ne renvoie pas les annonces déjà en ligne.
 export async function envoyerAlertesEmail() {
   const { rows: recherches } = await pool.query(`
-    SELECT r.*, u.email FROM recherche r JOIN user_account u ON u.id = r.user_id
-    WHERE u.notif_email AND u.supprime_at IS NULL`)
+    SELECT r.*, u.email, u.notif_email FROM recherche r JOIN user_account u ON u.id = r.user_id
+    WHERE u.supprime_at IS NULL`)
   if (!recherches.length) return 0
   const annonces = await annoncesActives(0)
   const parMembre = new Map()
@@ -380,7 +381,7 @@ export async function envoyerAlertesEmail() {
     const depuis = new Date(r.email_at || r.created_at)
     for (const a of annonces) {
       if (a.user_id === r.user_id || new Date(a.created_at) <= depuis || !correspond(r, a)) continue
-      if (!parMembre.has(r.user_id)) parMembre.set(r.user_id, { email: r.email, annonces: new Map(), ids: [] })
+      if (!parMembre.has(r.user_id)) parMembre.set(r.user_id, { email: r.email, notif_email: r.notif_email, annonces: new Map(), ids: [] })
       const m = parMembre.get(r.user_id)
       m.annonces.set(a.id, { a, terme: r.terme })
       m.ids.push(r.id)
@@ -391,7 +392,13 @@ export async function envoyerAlertesEmail() {
     const lignes = liste.map(({ a, terme }) =>
       `• ${a.nom}${a.set_extension ? ` (${a.set_extension})` : ''} : ${Number(a.prix).toFixed(2).replace('.', ',')} €, alerte « ${terme} »\n  ${urlSite()}/annonce/${a.id}`)
     const n = m.annonces.size
-    await envoyerEmail({
+    const premiere = liste[0].a
+    await notifier(pool, userId, {
+      type: 'alerte',
+      texte: n > 1 ? `${n} nouvelles annonces pour tes alertes, dont « ${premiere.nom} ».` : `Nouvelle annonce pour ton alerte « ${liste[0].terme} » : « ${premiere.nom} ».`,
+      lien: n > 1 ? '/vendeur/alertes' : `/annonce/${premiere.id}`,
+    })
+    if (m.notif_email) await envoyerEmail({
       a: m.email,
       sujet: `PokeStars : ${n} nouvelle${n > 1 ? 's' : ''} annonce${n > 1 ? 's' : ''} pour tes alertes`,
       texte: `Des annonces correspondent à ce que tu cherches :\n\n${lignes.join('\n')}${n > liste.length ? `\n\n… et ${n - liste.length} autres.` : ''}\n\nGérer tes alertes : ${urlSite()}/marketplace`,

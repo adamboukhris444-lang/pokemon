@@ -5,6 +5,7 @@ import { Frise, LIBELLE_ETAPE } from './SuiviColis.jsx'
 import { VideosVente } from './VideoColis.jsx'
 import { urlPhoto } from './PhotosAnnonce.jsx'
 import { LitigesAdmin, Dac7Admin } from './Confiance.jsx'
+import CodesPromoAdmin from './CodesPromoAdmin.jsx'
 
 // ── Centre de vérification (admin) ───────────────────────────────────────────
 // La file de travail des experts : colis attendus, à ouvrir et contrôler sous
@@ -175,7 +176,7 @@ export default function VerificationsPage({ token }) {
     <div className="max-w-4xl mx-auto py-8 pb-16 page-in">
       <h1 className="text-4xl sm:text-5xl">Vérifications</h1>
       <div className="flex gap-1 border-b border-line mt-5 mb-5" role="tablist" aria-label="Section">
-        {[['colis', 'Colis'], ['litiges', 'Litiges'], ['signalements', 'Signalements'], ['dac7', 'DAC7']].map(([k, label]) => (
+        {[['colis', 'Colis'], ['litiges', 'Litiges'], ['signalements', 'Signalements'], ['dac7', 'DAC7'], ['promo', 'Codes promo']].map(([k, label]) => (
           <button key={k} role="tab" aria-selected={section === k} onClick={() => setSection(k)}
             className={`relative px-4 py-3 font-semibold cursor-pointer ${section === k ? 'text-ink' : 'text-ink-soft hover:text-ink'}`}>
             {label}{section === k && <span className="absolute left-2 right-2 -bottom-px h-[3px] rounded-full bg-ink" />}
@@ -184,6 +185,7 @@ export default function VerificationsPage({ token }) {
       </div>
       {section === 'litiges' && <LitigesAdmin token={token} />}
       {section === 'dac7' && <Dac7Admin token={token} />}
+      {section === 'promo' && <CodesPromoAdmin token={token} />}
       {section === 'signalements' && <SignalementsAdmin token={token} />}
       {section === 'colis' && <>
       <p className="text-ink-soft max-w-2xl">Chaque colis est ouvert, contrôlé et remballé sous caméra. Garde chaque vidéo 30 jours après la livraison.</p>
