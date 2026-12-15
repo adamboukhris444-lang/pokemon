@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { api, euro, Empty, useToast } from './ui.jsx'
 import { ArticleImage } from './market.jsx'
-import { Frise, LIBELLE_ETAPE } from './SuiviColis.jsx'
+import { Frise, LIBELLE_ETAPE, ColisVente } from './SuiviColis.jsx'
 import { VideosVente } from './VideoColis.jsx'
 import { urlPhoto } from './PhotosAnnonce.jsx'
 import { LitigesAdmin, Dac7Admin } from './Confiance.jsx'
@@ -61,9 +61,8 @@ function Fiche({ v, busy, onEtape }) {
           </p>
           <p className="text-sm font-semibold mt-2">{LIBELLE_ETAPE[v.etape]}</p>
           {v.etape !== 'refuse' && <Frise etape={v.etape} />}
-          {v.suivi_vendeur && <p className="text-xs text-ink-soft mt-2 tabular">Suivi vendeur → centre : {v.suivi_vendeur}</p>}
+          <ColisVente v={v} />
           <VideosVente v={v} />
-          {v.suivi_acheteur && <p className="text-xs text-ink-soft tabular">Suivi centre → acheteur : {v.suivi_acheteur}</p>}
           {v.verification_note && <p className="text-sm mt-1">Note : {v.verification_note}{v.verificateur ? ` (${v.verificateur})` : ''}</p>}
           {v.etape !== 'refuse' && v.mode_livraison !== 'main_propre' && <AdresseAcheteur a={v.adresse_livraison} />}
         </div>

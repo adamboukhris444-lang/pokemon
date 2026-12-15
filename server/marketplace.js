@@ -18,6 +18,7 @@ import { calculerIndice, variationsProduit } from './indice.js'
 import { messageSysteme, offreValable, blocageEntre, MSG_BLOCAGE } from './messagerie.js'
 import { photosValides, MAX_PHOTOS } from './photos.js'
 import { compterVue, prevenirBaissePrix } from './notifications.js'
+import { suivreColis } from './suivi-colis.js'
 import { calculerRemise, appliquerRemise, ErreurCode } from './promo.js'
 import { BOOSTS, ensureBoostTables } from './boost.js'
 import { STRIPE_ACTIF, solderSessionAvantAnnulation } from './stripe.js'
@@ -1032,6 +1033,7 @@ marketRouter.post('/api/ventes/:id/expedier', authMiddleware, async (req, res) =
       if (v.annonce_id) await messageSysteme(db, v.annonce_id, v.acheteur_id, 'Le vendeur a expédié l\'article au centre de vérification PokeStars.')
       return u
     })
+    await suivreColis(suivi)
     res.json(sansAdresse(vente))
   } catch (err) { fail(res, err, 'Impossible d\'enregistrer l\'envoi.') }
 })
@@ -1111,6 +1113,7 @@ marketRouter.post('/api/admin/ventes/:id/etape', authMiddleware, requireAdmin, a
       }
       return u
     })
+    if (etape === 'expedie') await suivreColis(vente.suivi_acheteur)
     res.json(vente)
   } catch (err) { fail(res, err, 'Impossible de mettre à jour la vérification.') }
 })

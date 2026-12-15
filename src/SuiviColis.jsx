@@ -1,10 +1,89 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import VideoColis from './VideoColis.jsx'
+import { api } from './ui.jsx'
+
+// ── Suivi transporteur (La Poste : Lettre suivie, Colissimo, Chronopost) ────
+// État du colis lu chez La Poste par le serveur, avec ses dernières étapes.
+
+const STATUT_COLIS = {
+  attente: { label: 'Pas encore scanné par La Poste', cls: 'bg-screen border border-line text-ink-soft' },
+  introuvable: { label: 'Pas encore scanné par La Poste', cls: 'bg-screen border border-line text-ink-soft' },
+  en_route: { label: 'En route', cls: 'bg-poke-yellow/30 text-ink' },
+  distribution: { label: 'En cours de livraison', cls: 'bg-poke-yellow/30 text-ink' },
+  probleme: { label: 'Souci de livraison', cls: 'bg-down/15 text-down' },
+  livre: { label: 'Livré', cls: 'bg-up/15 text-up' },
+  retour: { label: 'Retourné à l\'expéditeur', cls: 'bg-down/15 text-down' },
+  non_suivi: { label: 'Suivi automatique indisponible', cls: 'bg-screen border border-line text-ink-soft' },
+  abandonne: { label: 'Suivi arrêté', cls: 'bg-screen border border-line text-ink-soft' },
+}
+
+const quand = (d) => new Date(d).toLocaleString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+
+function ColisTransporteur({ titre, c, actif }) {
+  const [ouvert, setOuvert] = useState(false)
+  if (!c) return null
+  const st = STATUT_COLIS[c.statut] || STATUT_COLIS.attente
+  const evts = c.evenements || []
+  return (
+    <div className="mt-2 text-xs">
+      <div className="flex items-center gap-2 flex-wrap">
+        <span className="text-ink-soft">{titre} :</span>
+        <span className="tabular font-semibold">{c.numero}</span>
+        {actif && <span className={`font-bold px-2 py-0.5 rounded-full ${st.cls}`}>{st.label}</span>}
+      </div>
+      {actif && evts[0] && (
+        <p className="mt-1">
+          <span className="text-ink-soft">{quand(evts[0].date)} :</span> {evts[0].libelle}
+          {evts.length > 1 && (
+            <button type="button" className="underline text-ink-soft hover:text-ink ml-2" onClick={() => setOuvert(!ouvert)} aria-expanded={ouvert}>
+              {ouvert ? 'Masquer' : `Tout l'historique (${evts.length})`}
+            </button>
+          )}
+        </p>
+      )}
+      {actif && ouvert && (
+        <ol className="mt-1.5 border-l-2 border-line pl-3 space-y-1">
+          {evts.slice(1).map((e, i) => (
+            <li key={i}><span className="text-ink-soft">{quand(e.date)} :</span> {e.libelle}</li>
+          ))}
+        </ol>
+      )}
+      {actif && c.statut === 'non_suivi' && (
+        <p className="mt-1 text-ink-soft">Ce numéro n'est pas un envoi La Poste (Mondial Relay, Relais Colis…) : suis-le sur le site du transporteur.</p>
+      )}
+    </div>
+  )
+}
+
+function useSuiviTransporteur(venteId, aSuivre, deps) {
+  const [s, setS] = useState(null)
+  useEffect(() => {
+    if (!aSuivre) return
+    let fini = false
+    api(`/api/ventes/${venteId}/suivi-colis`, { token: localStorage.getItem('token') })
+      .then((d) => { if (!fini) setS(d) })
+      .catch(() => {})
+    return () => { fini = true }
+  }, [venteId, aSuivre, deps])
+  return s
+}
 
 // ── Suivi d'une vente qui passe par le centre de vérification PokeStars ─────
 // Vendeur → centre PokeStars (ouverture et contrôle filmés par un expert) →
 // acheteur. Affiché sous la commande, côté vendeur comme côté acheteur, avec
 // l'action attendue de la personne qui regarde.
+
+// Page du centre de vérification : les deux trajets d'une vente, en détail.
+export function ColisVente({ v }) {
+  const colis = useSuiviTransporteur(v.id, Boolean(v.suivi_vendeur || v.suivi_acheteur), `${v.etape}|${v.suivi_vendeur}|${v.suivi_acheteur}`)
+  if (!colis) return null
+  return (
+    <>
+      <ColisTransporteur titre="Suivi vendeur → centre" c={colis.vendeur} actif={colis.actif} />
+      <ColisTransporteur titre="Suivi centre → acheteur" c={colis.acheteur} actif={colis.actif} />
+    </>
+  )
+}
 
 export const ETAPES_SUIVI = [
   { cle: 'envoi', label: 'Envoi au centre', etapes: ['envoi_vendeur', 'vers_centre'] },
@@ -43,6 +122,7 @@ export function Frise({ etape }) {
 export default function SuiviColis({ v, role, adresse, busy, onExpedier, onRecu }) {
   const [suivi, setSuivi] = useState('')
   const [videoOk, setVideoOk] = useState(Boolean(v.video_emballage_at))
+  const colis = useSuiviTransporteur(v.id, Boolean(v.suivi_vendeur || v.suivi_acheteur), `${v.etape}|${v.suivi_vendeur}|${v.suivi_acheteur}`)
   if (!v.etape) return null
   return (
     <div className="mt-3 rounded-xl bg-screen px-3 py-3">
@@ -68,7 +148,9 @@ export default function SuiviColis({ v, role, adresse, busy, onExpedier, onRecu 
         </div>
       )}
       {v.etape !== 'envoi_vendeur' && v.video_emballage_at && <VideoColis v={v} role="emballage" peutEnvoyer={false} />}
-      {v.suivi_vendeur && <p className="text-xs text-ink-soft mt-2 tabular">Suivi vers le centre : {v.suivi_vendeur}</p>}
+      {v.suivi_vendeur && (colis?.vendeur
+        ? <ColisTransporteur titre="Suivi vers le centre" c={colis.vendeur} actif={colis.actif} />
+        : <p className="text-xs text-ink-soft mt-2 tabular">Suivi vers le centre : {v.suivi_vendeur}</p>)}
 
       {/* Verdict de l'expert */}
       {v.verification_note && (
@@ -81,7 +163,9 @@ export default function SuiviColis({ v, role, adresse, busy, onExpedier, onRecu 
       )}
 
       {/* Acheteur : réception */}
-      {v.suivi_acheteur && <p className="text-xs text-ink-soft mt-2 tabular">Suivi vers l'acheteur : {v.suivi_acheteur}</p>}
+      {v.suivi_acheteur && (colis?.acheteur
+        ? <ColisTransporteur titre="Suivi vers l'acheteur" c={colis.acheteur} actif={colis.actif} />
+        : <p className="text-xs text-ink-soft mt-2 tabular">Suivi vers l'acheteur : {v.suivi_acheteur}</p>)}
       {/* Acheteur : la confirmation de réception (qui libère le paiement) est dans SuiteAchat. */}
       {/* Vendeur : la vidéo d'ouverture de l'acheteur (preuve en cas de litige). */}
       {role === 'vendeur' && (v.etape === 'expedie' || v.etape === 'livre') && <VideoColis v={v} role="ouverture" peutEnvoyer={false} />}
