@@ -100,7 +100,9 @@ function normaliserTcgplayer(tp) {
 function lienEbay(q, { gradee = false } = {}) {
   const aspect = (v) => encodeURIComponent(encodeURIComponent(v))
   return `https://www.ebay.fr/sch/${ebay.CATEGORIE_CARTES}/i.html?_nkw=${encodeURIComponent(q)}`
-    + `&${aspect('Langue')}=${aspect('Français')}&${aspect('Gradée')}=${aspect(gradee ? 'Oui' : 'Non')}`
+    // Gradée : pas de filtre « Gradée : Oui », que beaucoup de vendeurs ne
+    // renseignent pas ; la société et la note sont dans la recherche.
+    + `&${aspect('Langue')}=${aspect('Français')}${gradee ? '' : `&${aspect('Gradée')}=${aspect('Non')}`}`
 }
 const PARAMS_VENDUS = '&LH_Sold=1&LH_Complete=1&LH_PrefLoc=1'
 
@@ -556,8 +558,14 @@ cartesRouter.get('/api/cartes/:id/gradee', async (req, res) => {
       pool.query(`SELECT gradation, count(*)::int AS releves FROM ebay_releve WHERE carte_id = $1 AND gradation IS NOT NULL GROUP BY 1 ORDER BY 1`, [c.id]),
     ])
     const q = `${c.nom} ${c.numero} ${gradation.replace(',', '.')}`
+    // Cote de chaque note relevée pour cette carte, pour le tableau de la fiche.
+    const toutes = []
+    for (const r of rows) {
+      const x = (await releves([c.id], r.gradation).catch(() => ({})))[c.id]
+      if (x) toutes.push({ gradation: r.gradation, mediane: x.mediane, nb: x.nb, derniere: x.derniere || x.le || null })
+    }
     res.json({
-      gradation, releve,
+      gradation, releve, toutes,
       dejaRelevees: rows.map((r) => r.gradation),
       liens: { ebayVendus: `${lienEbay(q, { gradee: true })}${PARAMS_VENDUS}`, ebay: lienEbay(q, { gradee: true }) },
     })

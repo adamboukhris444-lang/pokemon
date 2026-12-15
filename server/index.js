@@ -13,7 +13,7 @@ import { hashPassword, checkPassword, signToken, authMiddleware } from './auth.j
 import { recomputeItem, StockInsuffisant } from './recompute.js'
 import { marketRouter, ensureMarketTables, requireAdmin } from './marketplace.js'
 import { messagerieRouter, ensureMessagerieTables } from './messagerie.js'
-import { cartesRouter, ensureCartesTables } from './cartes.js'
+import { cartesRouter, ensureCartesTables, gradationDeEtat, cotesGradees } from './cartes.js'
 import { portefeuilleRouter, ensurePortefeuilleTables, noterCote } from './portefeuille.js'
 import { cataloguePrixRouter, ensureCataloguePrixTables, prixActuelProduit } from './catalogue-prix.js'
 import { syncCotesCollection, completerRaretes } from './sync-cotes.js'
@@ -717,7 +717,9 @@ app.post('/api/items/from-catalogue', authMiddleware, async (req, res) => {
   const carteId = t === 'carte' && req.body.carte_id ? String(req.body.carte_id).slice(0, 60) : null
   // État et langue facultatifs (scan de classeur) ; Near Mint et français par défaut.
   const ETATS = ['Near Mint', 'Excellent', 'Bon état', 'Joué', 'Abîmé']
-  const etatCarte = ETATS.includes(req.body.etat) ? req.body.etat : 'Near Mint'
+  // Carte gradée ajoutée depuis l'onglet « Gradée » de la fiche : « Gradée — PSA 10 ».
+  const gradation = gradationDeEtat(req.body.etat)
+  const etatCarte = gradation ? `Gradée — ${gradation}` : ETATS.includes(req.body.etat) ? req.body.etat : 'Near Mint'
   const langueCarte = typeof req.body.langue === 'string' && req.body.langue.length <= 30 ? req.body.langue : null
   // Produit scellé : illustration choisie (booster « Dracaufeu » de Générations…),
   // une ligne de collection par illustration.
@@ -730,16 +732,27 @@ app.post('/api/items/from-catalogue', authMiddleware, async (req, res) => {
     // Il sert de cote, que l'utilisateur peut corriger ensuite.
     let prix = Number(req.body.prix) > 0 ? Math.round(Number(req.body.prix) * 100) / 100 : null
     if (!prix && t === 'scelle') prix = await prixActuelProduit(nom).catch(() => null)
+    // Carte gradée : jamais le prix de la carte brute. Sa cote vient des ventes
+    // eBay de cette note ; sans relevé, elle reste vide jusqu'au prochain relevé.
+    if (gradation) {
+      prix = carteId ? (await cotesGradees([carteId], gradation).catch(() => ({})))[carteId]?.mediane || null : null
+      prix = prix ? Math.round(Number(prix) * 100) / 100 : null
+    }
 
     // `IS NOT DISTINCT FROM` et non `=` : set_extension et numero_carte sont
     // nullables, et NULL = NULL ne serait jamais vrai.
+    // Une carte gradée est un exemplaire à part (sa propre cote) : elle ne
+    // s'ajoute qu'à la même carte dans la même note, et une carte brute jamais
+    // à une gradée.
     const existing = await pool.query(
       `SELECT id FROM item
        WHERE user_id = $1 AND nom = $2 AND type = $3
          AND set_extension IS NOT DISTINCT FROM $4
          AND numero_carte  IS NOT DISTINCT FROM $5
-         ${t === 'scelle' ? 'AND variante IS NOT DISTINCT FROM $6' : ''}`,
-      t === 'scelle' ? [req.user.id, nom, t, set, num, varianteScelle] : [req.user.id, nom, t, set, num]
+         ${t === 'scelle' ? 'AND variante IS NOT DISTINCT FROM $6'
+           : gradation ? 'AND etat = $6' : "AND COALESCE(etat, '') NOT LIKE 'Gradée%'"}`,
+      t === 'scelle' ? [req.user.id, nom, t, set, num, varianteScelle]
+        : gradation ? [req.user.id, nom, t, set, num, etatCarte] : [req.user.id, nom, t, set, num]
     )
 
     const created = existing.rows.length === 0
@@ -1331,11 +1344,14 @@ app.post('/api/items/retirer-du-catalogue', authMiddleware, async (req, res) => 
   const { nom, type, set_extension, numero_carte, carte_id } = req.body || {}
   if (!nom) return res.status(400).json({ error: 'Le nom est obligatoire.' })
   const t = type === 'carte' ? 'carte' : 'scelle'
+  // Retrait d'une carte gradée : l'exemplaire de cette note ; sinon un exemplaire brut.
+  const gradation = gradationDeEtat(req.body?.etat)
   try {
     const { rows: [item] } = t === 'carte' && carte_id
       ? await pool.query(
-          `SELECT id FROM item WHERE user_id = $1 AND type = 'carte' AND carte_id = $2 ORDER BY id DESC LIMIT 1`,
-          [req.user.id, String(carte_id)])
+          `SELECT id FROM item WHERE user_id = $1 AND type = 'carte' AND carte_id = $2
+             AND ${gradation ? 'etat = $3' : "COALESCE(etat, '') NOT LIKE 'Gradée%'"} ORDER BY id DESC LIMIT 1`,
+          gradation ? [req.user.id, String(carte_id), `Gradée — ${gradation}`] : [req.user.id, String(carte_id)])
       : await pool.query(
           `SELECT id FROM item WHERE user_id = $1 AND nom = $2 AND type = $3
              AND set_extension IS NOT DISTINCT FROM $4 AND numero_carte IS NOT DISTINCT FROM $5

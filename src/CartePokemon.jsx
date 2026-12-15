@@ -128,7 +128,14 @@ export function PrixParEtat({ parEtat, le, lien }) {
 // ventes conclues de cette note pour les relever avec le favori.
 const SOCIETES_DEFAUT = ['PSA', 'CGC', 'BGS', 'PCA', 'Collect Aura', 'SGC', 'Ace']
 const NOTES_DEFAUT = ['10', '9,5', '9', '8,5', '8', '7', '6', '5', '4', '3', '2', '1']
-export function CoteGradee({ carte, onInstaller }) {
+// Tableau des notes : sociétés dans l'ordre habituel, meilleures notes d'abord.
+function ordonnerGradations(liste) {
+  const rang = (g) => { const i = SOCIETES_DEFAUT.findIndex((s) => g.startsWith(`${s} `)); return i < 0 ? 99 : i }
+  const note = (g) => Number(g.split(' ').pop().replace(',', '.'))
+  return [...liste].sort((a, b) => rang(a.gradation) - rang(b.gradation) || note(b.gradation) - note(a.gradation))
+}
+
+export function CoteGradee({ carte, onInstaller, onChoix }) {
   const [choix, setChoix] = useState(() => {
     try { return JSON.parse(localStorage.getItem('gradation-choisie')) || { societe: 'PSA', note: '10' } } catch { return { societe: 'PSA', note: '10' } }
   })
@@ -146,6 +153,8 @@ export function CoteGradee({ carte, onInstaller }) {
 
   const r = data?.releve
   const gradation = data?.gradation || `${choix.societe} ${choix.note}`
+  // La fiche ajoute à la collection l'exemplaire dans cette note.
+  useEffect(() => { onChoix?.(gradation) }, [gradation])
   return (
     <div className="mt-6 rise">
       <div className="flex flex-wrap items-end gap-3">
@@ -161,13 +170,41 @@ export function CoteGradee({ carte, onInstaller }) {
             {listes.notes.map((n) => <option key={n} value={n}>{n}</option>)}
           </select>
         </label>
-        {data?.dejaRelevees?.length > 0 && (
-          <p className="text-xs text-ink-soft pb-2">Déjà relevées : {data.dejaRelevees.map((g) => (
-            <button key={g} type="button" onClick={() => { const m = g.match(/^(.+) (\S+)$/); if (m) setChoix({ societe: m[1], note: m[2] }) }}
-              className="underline underline-offset-2 hover:text-ink cursor-pointer mr-1.5">{g}</button>
-          ))}</p>
-        )}
       </div>
+
+      {/* Toutes les notes relevées pour cette carte, toutes sociétés : un clic affiche le détail. */}
+      {data?.toutes?.length > 0 && (
+        <div className="mt-4 rounded-2xl border border-line overflow-hidden">
+          <p className="px-4 pt-3 pb-1 text-sm font-bold">Cote par gradation</p>
+          <table className="w-full text-sm tabular">
+            <thead>
+              <tr className="text-xs text-ink-soft text-left">
+                <th className="px-4 py-1.5 font-normal">Société et note</th>
+                <th className="px-4 py-1.5 font-normal text-right">Cote</th>
+                <th className="px-4 py-1.5 font-normal text-right">Ventes</th>
+              </tr>
+            </thead>
+            <tbody>
+              {ordonnerGradations(data.toutes).map((t) => {
+                const actif = t.gradation === gradation
+                return (
+                  <tr key={t.gradation} className={`border-t border-line ${actif ? 'bg-poke-yellow/20' : 'hover:bg-screen'}`}>
+                    <td className="px-4 py-1.5">
+                      <button type="button" className="font-semibold underline-offset-2 hover:underline cursor-pointer text-left" aria-pressed={actif}
+                        onClick={() => { const m = t.gradation.match(/^(.+) (\S+)$/); if (m) setChoix({ societe: m[1], note: m[2] }) }}>
+                        {t.gradation}
+                      </button>
+                    </td>
+                    <td className="px-4 py-1.5 text-right font-bold">{euro(t.mediane)}</td>
+                    <td className="px-4 py-1.5 text-right text-ink-soft">{t.nb}</td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+          <p className="px-4 py-2 text-xs text-ink-soft border-t border-line">Médiane des 3 dernières ventes eBay françaises de chaque note.</p>
+        </div>
+      )}
 
       {erreur && <p className="text-down font-semibold mt-4">{erreur}</p>}
       {!data && !erreur && <div className="skeleton h-28 mt-4" />}
@@ -187,7 +224,8 @@ export function CoteGradee({ carte, onInstaller }) {
         <div className="mt-4 rounded-2xl border border-line p-5">
           <p className="font-bold">Pas encore de vente relevée en {gradation}</p>
           <p className="text-sm text-ink-soft mt-1">
-            Ouvre les ventes conclues ci-dessous, puis clique sur ton favori « Relever sur PokeStars » : seules les ventes françaises
+            Ajoute-la à ta collection en {gradation} : ses ventes eBay seront relevées automatiquement chaque jour. Tu peux aussi ouvrir
+            les ventes conclues ci-dessous et cliquer sur ton favori « Relever sur PokeStars » : seules les ventes françaises
             en {gradation} exactement seront gardées.
           </p>
         </div>
@@ -232,6 +270,8 @@ export function CarteDetail({ carte, token, onLogin, onClose, onBourse }) {
   const [installer, setInstaller] = useState(false)
   // « Brute » : prix de la carte telle quelle ; « Gradée » : cote d'une note précise (PSA 10…).
   const [version, setVersion] = useState('brute')
+  const [gradation, setGradation] = useState(null)
+  const gradee = version === 'gradee' && gradation
 
   useEffect(() => {
     api(`/api/cartes/${encodeURIComponent(carte.id)}`).then(setData).catch((e) => setError(e.message))
@@ -272,10 +312,14 @@ export function CarteDetail({ carte, token, onLogin, onClose, onBourse }) {
     try {
       const r = await api('/api/items/from-catalogue', {
         token, method: 'POST',
-        body: { nom: carte.name, type: 'carte', image: carte.imageHigh || carte.image, set_extension: carte.setName, numero_carte: carte.number, carte_id: carte.id, prix: data?.prix?.prix || data?.releve?.mediane || null },
+        body: {
+          nom: carte.name, type: 'carte', image: carte.imageHigh || carte.image, set_extension: carte.setName, numero_carte: carte.number, carte_id: carte.id,
+          // Exemplaire gradé : son état porte la note, et le serveur prend la cote de cette note (jamais celle de la carte brute).
+          ...(gradee ? { etat: `Gradée — ${gradation}` } : { prix: data?.prix?.prix || data?.releve?.mediane || null }),
+        },
       })
-      setPossedes((n) => Number(r?.item?.quantite) || n + 1)
-      setAjout('idle'); toast('Carte ajoutée à ta collection'); confettisSur(bouton)
+      if (!gradee) setPossedes((n) => Number(r?.item?.quantite) || n + 1)
+      setAjout('idle'); toast(gradee ? `Carte ajoutée à ta collection en ${gradation}` : 'Carte ajoutée à ta collection'); confettisSur(bouton)
     } catch (e) { setAjout('idle'); toast(e.message, 'error') }
   }
 
@@ -345,7 +389,7 @@ export function CarteDetail({ carte, token, onLogin, onClose, onBourse }) {
                   ))}
                 </div>
 
-                {version === 'gradee' && <CoteGradee carte={carte} onInstaller={() => setInstaller(true)} />}
+                {version === 'gradee' && <CoteGradee carte={carte} onInstaller={() => setInstaller(true)} onChoix={setGradation} />}
 
                 {version === 'brute' && <>
                 {data.prix ? (
@@ -433,7 +477,11 @@ export function CarteDetail({ carte, token, onLogin, onClose, onBourse }) {
                 </>}
 
                 <div className="mt-6 flex flex-wrap items-center gap-3">
-                  {possedes > 0 ? (
+                  {gradee ? (
+                    <button onClick={ajouter} disabled={ajout !== 'idle'} className="btn btn-primary">
+                      {ajout === 'pending' ? 'Ajout…' : `Ajouter en ${gradation} à ma collection`}
+                    </button>
+                  ) : possedes > 0 ? (
                     <>
                       <span key={possedes} className="pop inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-up text-white font-bold text-sm">
                         ✓ Dans ta collection{possedes > 1 ? `, ${possedes} exemplaires` : ''}

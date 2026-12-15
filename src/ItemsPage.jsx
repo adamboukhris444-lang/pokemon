@@ -19,6 +19,11 @@ const ETAT_BADGES = {
   'Abîmé': { code: 'PO', className: 'bg-down/10 text-down border-down/30' },
   'Gradée': { code: 'GR', className: 'bg-purple-100 text-purple-700 border-purple-300' },
 }
+// Carte gradée dont aucune vente n'est encore relevée dans sa note : la cote de
+// la carte brute serait fausse, on l'annonce donc en attente.
+const coteGradeeAttendue = (item) => item.cote_source === 'catalogue:gradee_a_relever' && String(item.etat || '').startsWith('Gradée')
+const TITRE_COTE_ATTENDUE = 'Aucune vente eBay française relevée pour cette note : la cote arrive avec le prochain relevé quotidien.'
+
 const NOTES_PAR_SOCIETE = {
   PSA: ['10', '9', '8', '7'],
   CGC: ['10', '9,5', '9', '8,5'],
@@ -324,7 +329,9 @@ function ItemCard({ index = 0, item, changerOrigine, origineEnCours, editing, ed
           </button>
           <div>
             <p className="text-xs text-ink-soft">Cote</p>
-            <p className="text-sm font-bold tabular">{Number(item.cote_actuelle || 0).toLocaleString('fr-FR', { minimumFractionDigits: 0, maximumFractionDigits: 0 })} €</p>
+            {coteGradeeAttendue(item)
+              ? <p className="text-xs font-semibold text-ink-soft leading-tight mt-0.5" title={TITRE_COTE_ATTENDUE}>À relever</p>
+              : <p className="text-sm font-bold tabular">{Number(item.cote_actuelle || 0).toLocaleString('fr-FR', { minimumFractionDigits: 0, maximumFractionDigits: 0 })} €</p>}
           </div>
           <div>
             <p className="text-xs text-ink-soft">+/−</p>
@@ -932,7 +939,7 @@ export default function ItemsPage({ token, user, onLogin }) {
                           ) : (
                             <button onClick={() => startEdit(item, 'cote_actuelle')} title="Modifier la cote"
                               className="tabular whitespace-nowrap underline decoration-dotted underline-offset-4 hover:decoration-solid cursor-pointer">
-                              {euro(item.cote_actuelle)} €
+                              {coteGradeeAttendue(item) ? <span title={TITRE_COTE_ATTENDUE}>À relever</span> : <>{euro(item.cote_actuelle)} €</>}
                             </button>
                           )}
                         </td>

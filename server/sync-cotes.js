@@ -117,6 +117,15 @@ export async function syncCotesCollection(userId, { force = false } = {}) {
     if (it.type === 'carte' && idsCartes.has(it.id) && !it.carte_id) {
       await pool.query(`UPDATE item SET carte_id = $2 WHERE id = $1`, [it.id, idsCartes.get(it.id)]).catch(() => {})
     }
+    // Gradée sans vente relevée dans cette note : la cote de la carte brute
+    // serait fausse (un PSA 10 vaut souvent bien plus). Elle est marquée « à
+    // relever » : la collection l'affiche comme en attente, le relevé quotidien
+    // des cartes gradées la remplira.
+    if (gradation && !grade) {
+      await pool.query(
+        `UPDATE item SET cote_source = 'catalogue:gradee_a_relever', cote_updated_at = now() WHERE id = $1`, [it.id])
+      continue
+    }
     if (!(prix > 0)) continue
     const source = `catalogue:${p.source || 'inconnu'}`.slice(0, 40)
     await pool.query(

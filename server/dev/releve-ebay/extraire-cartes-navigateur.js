@@ -5,11 +5,15 @@
 // au récepteur local (recepteur.cjs, port 3999) : la page part sur 127.0.0.1.
 // Avant de l'exécuter, définir les recherches, par exemple pour Règne Delta :
 //   window.__releve = { recherches: ['pokemon "règne delta"', 'pokemon "regne delta"', 'pokemon me06'] }
+// Cartes gradées (relever-gradees.mjs) : ajouter gradee: true, les ventes sont
+// alors lues sans le filtre « Gradée » (beaucoup de vendeurs ne le renseignent
+// pas : la note est lue dans le titre) et chacune garde sa recherche.
 // Retourne tout de suite « lancé » ; window.__etat suit l'avancement.
 (() => {
   const recherches = (window.__releve && window.__releve.recherches) || []
+  const gradee = Boolean(window.__releve && window.__releve.gradee)
   if (!recherches.length) return 'aucune recherche : définir window.__releve.recherches'
-  const base = 'https://www.ebay.fr/sch/183454/i.html?Langue=Fran%25C3%25A7ais&Grad%25C3%25A9e=Non&LH_Sold=1&LH_Complete=1&LH_PrefLoc=1&_ipg=240&_nkw='
+  const base = 'https://www.ebay.fr/sch/183454/i.html?Langue=Fran%25C3%25A7ais' + (gradee ? '' : '&Grad%25C3%25A9e=Non') + '&LH_Sold=1&LH_Complete=1&LH_PrefLoc=1&_ipg=240&_nkw='
   const lire = (doc) => {
     const liste = doc.querySelector('.srp-results')
     const out = []
@@ -38,7 +42,10 @@
         const html = await (await fetch(base + encodeURIComponent(q) + '&_pgn=' + pg, { credentials: 'include' })).text()
         if (/signin\.ebay/.test(html) && !/srp-results/.test(html)) { window.__etat = 'erreur : connexion eBay demandée'; return }
         const v = lire(new DOMParser().parseFromString(html, 'text/html'))
-        for (const x of v) { const k = x.titre + '|' + x.prix + '|' + x.date; if (!vues.has(k)) { vues.add(k); all.push(x) } }
+        for (const x of v) {
+          const k = (gradee ? q + '|' : '') + x.titre + '|' + x.prix + '|' + x.date
+          if (!vues.has(k)) { vues.add(k); all.push(gradee ? { ...x, recherche: q } : x) }
+        }
         window.__etat = q + ' page ' + pg + ' : ' + all.length
         await new Promise((r) => setTimeout(r, 1200))
         if (v.length < 200) break

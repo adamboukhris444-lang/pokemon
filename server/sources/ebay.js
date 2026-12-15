@@ -105,6 +105,24 @@ export function titreGradeAccepte(titre, gradation) {
   return re.test(t)
 }
 
+// Gradation annoncée par un titre (« … PCA 9.5 » → « PCA 9,5 ») ; null si le
+// titre n'en porte pas, en porte plusieurs, ou n'est pas accepté (autre
+// langue, lot…). Sert au relevé de toutes les notes d'une carte en une recherche.
+export function gradationDuTitre(titre) {
+  const t = String(titre || '')
+  const trouvees = new Set()
+  for (const [nom, motif] of Object.entries(SOCIETES_GRADEES)) {
+    const re = new RegExp(String.raw`(?<![\p{L}\d])(?:${motif})(?!\p{L})[^\d]{0,20}(?<![\d.,])(\d+(?:[.,]\d)?)(?![\d]|[.,]\d)`, 'giu')
+    for (const m of t.matchAll(re)) {
+      const g = gradationValide(nom, m[1])
+      if (g) trouvees.add(g)
+    }
+  }
+  if (trouvees.size !== 1) return null
+  const g = [...trouvees][0]
+  return titreGradeAccepte(t, g) ? g : null
+}
+
 // Le titre sans ses mentions « société + note », pour y chercher le numéro de la carte.
 const NOTE_GRADEE = new RegExp(String.raw`(?<![\p{L}\d])(?:${Object.values(SOCIETES_GRADEES).join('|')})(?!\p{L})[^\d]{0,20}\d+(?:[.,]\d)?`, 'giu')
 export function sansNoteGradee(titre) {
