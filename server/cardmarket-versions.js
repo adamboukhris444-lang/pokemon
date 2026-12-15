@@ -187,7 +187,12 @@ async function resoudre(fr, en, cm, { cartesDuSet, carteEn }) {
   // Produit de TCGdex aux attaques d'une autre carte du même nom (Dracaufeu EX
   // n° 12 d'Étincelles relié au n° 11 « Stoke ») : le bon produit est cherché
   // dans le catalogue, par nom et attaques.
-  if (capacites.size && p.capacites.length && !meme(p, en.name, capacites)) {
+  // Seulement si une autre carte de ce nom dans l'extension a bien ces
+  // attaques : sinon, ce sont les noms d'attaques qui sont traduits autrement
+  // (Raikou-ex et Méga-Rayquaza-ex de Règne Delta, reliés à tort à leur
+  // version ordinaire faute de ce contrôle : 0,48 € au lieu de ~80 €).
+  if (capacites.size && p.capacites.length && !meme(p, en.name, capacites)
+    && (cat.parExtension.get(p.exp) || []).some((x) => x.meta !== p.meta && meme(x, en.name, capacites))) {
     return retrouverProduit(fr, en, { cartesDuSet, carteEn })
   }
   const toutes = (cat.parExtension.get(p.exp) || []).filter((x) => x.meta === p.meta)
@@ -197,7 +202,9 @@ async function resoudre(fr, en, cm, { cartesDuSet, carteEn }) {
   if (ids.length === 1) return { id: ids[0], methode: 'unique' }
   // Cartes du set de même nom et mêmes attaques, rangées par numéro.
   const setId = fr.set?.id || fr.id.slice(0, fr.id.lastIndexOf('-'))
-  const homonymes = (await cartesDuSet(setId)).filter((c) => c.name === fr.name).slice(0, 12)
+  // Noms comparés compactés : TCGdex écrit selon les cartes « Raikou-ex » ou
+  // « Raikou‑ex » (trait d'union insécable U+2011) dans le même set.
+  const homonymes = (await cartesDuSet(setId)).filter((c) => compact(c.name) === compact(fr.name)).slice(0, 12)
   const soeurs = []
   const idTcgdex = new Map()
   for (const c of homonymes) {
@@ -223,6 +230,13 @@ async function resoudre(fr, en, cm, { cartesDuSet, carteEn }) {
   if (rang >= 0 && soeurs.length === ids.length) return { id: ids[rang], methode: 'rang' }
   const v = await versionPokemontcg(fr.id, fr.localId)
   if (v && v.version <= ids.length) return { id: ids[v.version - 1], methode: 'pokemontcg', slug: v.slug }
+  // Carte seule connue (liste du set incomplète, nom écrit autrement) : sa
+  // « première version » peut être la carte ordinaire (Raikou-ex n° 136 de
+  // Règne Delta relié au n° 33 : 0,48 € au lieu de ~80 €). TCGdex se trompe en
+  // donnant à toutes les versions la première, jamais une autre : s'il désigne
+  // une autre version de la carte, il a raison.
+  const t = Number(cm.idProduct)
+  if (rang === 0 && t !== ids[0] && ids.includes(t)) return { id: t, methode: 'tcgdex' }
   if (rang === 0) return { id: ids[0], methode: 'premiere' }
   return null
 }
@@ -278,7 +292,7 @@ async function retrouverProduit(fr, en, { cartesDuSet, carteEn }) {
   // carte, rangées par identifiant comme les cartes par numéro (Énergie Water
   // Pétillante n° 132 de Règne Delta, sa version normale étant reliée).
   const numero = (c) => Number(String(c.localId).replace(/\D/g, '')) || Infinity
-  const homonymes = (await cartesDuSet(setId)).filter((c) => c.name === fr.name).sort((a, b) => numero(a) - numero(b))
+  const homonymes = (await cartesDuSet(setId)).filter((c) => compact(c.name) === compact(fr.name)).sort((a, b) => numero(a) - numero(b))
   // Seules comptent les cartes aux mêmes attaques : Dracaufeu EX n° 11 (Stoke)
   // et n° 12 (Wing Attack) d'Étincelles sont deux cartes Cardmarket distinctes.
   const capEn = capacitesDe(en)
@@ -405,7 +419,14 @@ export async function corrigerVersion(fr, en, cm, aides) {
     }
   }
   try {
-    const { rows: [deja] } = await pool.query('SELECT id_product, slug FROM cm_version_carte WHERE carte_id = $1', [fr.id])
+    // Un choix « premiere » est fait par défaut (cartes du set alors mal
+    // connues) : réexaminé une fois par jour, la bonne version pouvant
+    // maintenant se déduire.
+    let { rows: [deja] } = await pool.query(
+      `SELECT id_product, slug, (methode = 'premiere' AND updated_at < now() - interval '1 day') AS a_revoir
+       FROM cm_version_carte WHERE carte_id = $1`, [fr.id])
+    const ancien = deja?.a_revoir ? deja : null
+    if (ancien) deja = null
     let id = deja?.id_product ?? null
     // « slug » garde la page publique de la carte (extension/carte) ; les
     // anciennes lignes n'ont que la carte, sans extension, et sont ignorées.
@@ -417,7 +438,8 @@ export async function corrigerVersion(fr, en, cm, aides) {
       await pool.query('UPDATE cm_version_carte SET slug = $2 WHERE carte_id = $1', [fr.id, chemin || 'aucun'])
     }
     if (!deja) {
-      const r = await resoudre(fr, en, cm, aides)
+      // Réexamen d'un choix « premiere » sans réponse : l'ancien choix reste.
+      const r = await resoudre(fr, en, cm, aides) || (ancien && { id: ancien.id_product, methode: 'premiere', slug: ancien.slug?.includes('/') ? ancien.slug : null })
       id = r?.id ?? null
       chemin = r?.slug || await cheminLien(fr)
       // Doute : rien n'est mémorisé, la carte sera réexaminée à son prochain chargement.

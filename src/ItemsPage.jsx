@@ -19,6 +19,15 @@ const ETAT_BADGES = {
   'Abîmé': { code: 'PO', className: 'bg-down/10 text-down border-down/30' },
   'Gradée': { code: 'GR', className: 'bg-purple-100 text-purple-700 border-purple-300' },
 }
+const NOTES_PAR_SOCIETE = {
+  PSA: ['10', '9', '8', '7'],
+  CGC: ['10', '9,5', '9', '8,5'],
+  BGS: ['10', '9,5', '9', '8,5'],
+  PCA: ['10', '9,5', '9', '8,5'],
+  'Collect Aura': ['10', '9,5', '9', '8,5'],
+  SGC: ['10', '9,5', '9'],
+  Ace: ['10', '9', '8'],
+}
 const ETAT_BADGE_EMPTY = { code: '—', className: 'bg-surface-2 text-ink-soft border-line' }
 
 function euro(val) {
@@ -243,7 +252,8 @@ function ItemCard({ index = 0, item, changerOrigine, origineEnCours, editing, ed
   const Cadre = isCarte ? 'div' : Holo
   // Une carte sans état précisé est comptée Near Mint (prix compris).
   const etatAffiche = item.etat || (item.type === 'carte' ? 'Near Mint' : null)
-  const etatBadge = etatAffiche ? (ETAT_BADGES[etatAffiche] || ETAT_BADGE_EMPTY) : ETAT_BADGE_EMPTY
+  // « Gradée — PSA 10 » : badge des cartes gradées, la note s'affiche au survol.
+  const etatBadge = etatAffiche ? (ETAT_BADGES[etatAffiche.startsWith('Gradée') ? 'Gradée' : etatAffiche] || ETAT_BADGE_EMPTY) : ETAT_BADGE_EMPTY
 
   // Même calage que le Catalogue (ETB_BOX_ZOOM) : un zoom relatif au conteneur
   // reproduit le même remplissage visuel quelle que soit la hauteur du cadre.
@@ -360,7 +370,14 @@ function ItemCard({ index = 0, item, changerOrigine, origineEnCours, editing, ed
               className="field flex-1 w-0 py-1 text-sm"
             >
               <option value="">— Non défini —</option>
-              {ETAT_OPTIONS.map((o) => <option key={o} value={o}>{o}</option>)}
+              {ETAT_OPTIONS.filter((o) => o !== 'Gradée').map((o) => <option key={o} value={o}>{o}</option>)}
+              {/* Carte gradée : sa cote vient des ventes eBay de cette société et de cette note. */}
+              {Object.entries(NOTES_PAR_SOCIETE).map(([societe, notes]) => (
+                <optgroup key={societe} label={`Gradée ${societe}`}>
+                  {notes.map((n) => <option key={n} value={`Gradée — ${societe} ${n}`}>{societe} {n}</option>)}
+                </optgroup>
+              ))}
+              {editValue?.startsWith('Gradée') && !/ \d/.test(editValue) && <option value={editValue}>{editValue}</option>}
             </Choix>
             <button onClick={saveEdit} disabled={saving} className="btn btn-primary btn-sm" aria-label="Enregistrer">OK</button>
             <button onClick={() => setEditing(null)} className="btn btn-ghost btn-sm" aria-label="Annuler">✕</button>

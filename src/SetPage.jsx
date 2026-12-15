@@ -127,12 +127,30 @@ const NOMS_RARETES = {
 }
 const nomRarete = (r) => NOMS_RARETES[r] || r
 
-export default function SetPage({ setId, setName, setLogo, produit, onBack, token, onLogin }) {
+// routee : page ouverte par son adresse (/extension/…, /carte/…, lues par Google).
+// carteId : carte à ouvrir dès le chargement (/carte/30th-c-029).
+export default function SetPage({ setId, setName, setLogo, produit, onBack, token, onLogin, routee = false, carteId = null, libelleRetour = 'Catalogue' }) {
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
   const [search, setSearch] = useState('')
   const [zoom, setZoom] = useState(null)
+  // La carte demandée dans l'adresse s'ouvre une fois le set chargé.
+  useEffect(() => {
+    if (!carteId || !data?.cards) return
+    const c = data.cards.find((x) => x.id === carteId)
+    if (c) setZoom(c)
+  }, [carteId, data])
+  // L'adresse suit la carte ouverte, pour la partager ou la mettre en favori.
+  useEffect(() => {
+    if (!routee || (carteId && !data)) return
+    const url = zoom ? `/carte/${encodeURIComponent(zoom.id)}` : `/extension/${encodeURIComponent(setId)}`
+    if (window.location.pathname !== url) window.history.replaceState(null, '', url)
+  }, [routee, carteId, data, zoom, setId])
+  useEffect(() => {
+    if (!routee || !data?.name) return
+    document.title = zoom ? `${zoom.name} ${zoom.number} : prix | PokeStars` : `${data.name} : liste des cartes et prix | PokeStars`
+  }, [routee, data, zoom])
   const [prix, setPrix] = useState({})
   // Rareté de chaque carte (id TCGdex → « Double rare »…) et filtres choisis.
   const [raretes, setRaretes] = useState({})
@@ -266,7 +284,7 @@ export default function SetPage({ setId, setName, setLogo, produit, onBack, toke
     // celui-ci ferait de ce bloc le référentiel des enfants `position: fixed`,
     // et la modale de zoom ne se positionnerait plus par rapport à la fenêtre.
     <div className="[--bleed:min(1560px,calc(100vw_-_3rem))] w-[var(--bleed)] ml-[calc((100%_-_var(--bleed))/2)] py-4 pb-10">
-      <button onClick={onBack} className="btn btn-ghost btn-sm -ml-3 mb-4">← Catalogue</button>
+      <button onClick={onBack} className="btn btn-ghost btn-sm -ml-3 mb-4">← {libelleRetour}</button>
 
       {/* En-tête du set : photo du produit (ETB…) si on vient du catalogue */}
       {produit?.image ? (

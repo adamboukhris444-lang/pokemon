@@ -16,6 +16,9 @@ import SecuritePage from './SecuritePage.jsx'
 import VerificationsPage from './VerificationsPage.jsx'
 import RachatPage from './RachatPage.jsx'
 import CataloguePage from './CataloguePage.jsx'
+import SetPage from './SetPage.jsx'
+import ExtensionsPage from './ExtensionsPage.jsx'
+import { setPrincipal, setDeCarte } from '../server/sets-compagnons.js'
 import PlusValuePage from './PlusValuePage.jsx'
 import { API } from './api.js'
 import { api, Holo, ToastProvider, Empty, pseudoOf, CountUp, euro, ThemeSwitcher, LogoEtoile, LogoPokeStars, Choix } from './ui.jsx'
@@ -356,8 +359,8 @@ const NAV = [
   { id: 'add', label: 'Ajouter', admin: true },
   { id: 'verifications', label: 'Vérifications', admin: true },
 ]
-const TITRES_PAGES = { auth: 'Connexion', vendeur: 'Mes ventes et achats', publier: 'Publier une annonce', messages: 'Messages', securite: 'Règles de sécurité', likes: 'Mes likes', portefeuille: 'Mon portefeuille', compte: 'Mon compte', reinitialiser: 'Nouveau mot de passe' }
-const PAGES = new Set([...NAV.map((n) => n.id), 'auth', 'vendeur', 'publier', 'releve-ebay', 'annonce', 'messages', 'securite', 'rachat', 'likes', 'portefeuille', 'legal', 'compte', 'reinitialiser'])
+const TITRES_PAGES = { auth: 'Connexion', vendeur: 'Mes ventes et achats', publier: 'Publier une annonce', messages: 'Messages', securite: 'Règles de sécurité', likes: 'Mes likes', portefeuille: 'Mon portefeuille', compte: 'Mon compte', reinitialiser: 'Nouveau mot de passe', extensions: 'Extensions Pokémon' }
+const PAGES = new Set([...NAV.map((n) => n.id), 'auth', 'vendeur', 'publier', 'releve-ebay', 'annonce', 'messages', 'securite', 'rachat', 'likes', 'portefeuille', 'legal', 'compte', 'reinitialiser', 'extensions', 'extension', 'carte'])
 
 function pageFromHash() {
   const h = segments()[0]
@@ -372,7 +375,12 @@ function paramFromHash() {
 function readUser() {
   try {
     const t = localStorage.getItem('token')
-    return t ? JSON.parse(atob(t.split('.')[1])) : null
+    if (!t) return null
+    const u = JSON.parse(atob(t.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')))
+    // Jeton expiré (30 jours) : le serveur le refuse, on repasse donc en
+    // visiteur au lieu d'afficher un compte dont chaque appel échoue.
+    if (u.exp && u.exp * 1000 < Date.now()) { localStorage.removeItem('token'); return null }
+    return u
   } catch { return null }
 }
 
@@ -587,7 +595,7 @@ function Shell() {
   const [param, setParam] = useState(paramFromHash)
   // Titre de l'onglet selon la page (la page d'une annonce met le sien).
   useEffect(() => {
-    if (page === 'annonce') return
+    if (page === 'annonce' || page === 'extension' || page === 'carte') return
     const nom = page === 'legal' ? { cgu: 'CGU / CGV', confidentialite: 'Confidentialité', mentions: 'Mentions légales' }[param]
       : page === 'pokedex' ? null : (NAV.find((n) => n.id === page)?.label || TITRES_PAGES[page])
     document.title = nom ? `${nom} | PokeStars` : 'PokeStars : collection, marketplace et bourse Pokémon'
@@ -785,6 +793,15 @@ function Shell() {
         )}
         {page === 'add' && admin && <AddItemPage token={token} user={user} onItemAdded={() => navigate('items')} onLogin={goLogin} />}
         {page === 'catalogue' && <CataloguePage token={token} user={user} admin={admin} onLogin={goLogin} />}
+        {page === 'extensions' && <ExtensionsPage />}
+        {page === 'extension' && param && (
+          <SetPage key={param} setId={param} routee token={token} onLogin={goLogin}
+            libelleRetour="Extensions" onBack={() => navigate('extensions')} />
+        )}
+        {page === 'carte' && param && (
+          <SetPage key={param} setId={setPrincipal(setDeCarte(param))} carteId={param} routee token={token} onLogin={goLogin}
+            libelleRetour="Extensions" onBack={() => navigate('extensions')} />
+        )}
         {page === 'referentiel' && admin && <ReferentielPage token={token} />}
         {page === 'verifications' && admin && <VerificationsPage token={token} />}
         {page === 'messages' && <MessagesPage token={token} user={user} param={param} onLogin={goLogin} />}
@@ -812,6 +829,7 @@ function Shell() {
           <span>Cours établis à partir des ventes conclues entre membres.</span>
           <a href="/securite" className="hover:text-ink underline">Règles de sécurité</a>
           <a href="/rachat" className="hover:text-ink underline">Rachat de collection</a>
+          <a href="/extensions" className="hover:text-ink underline">Extensions Pokémon</a>
           <a href="/legal/cgu" className="hover:text-ink underline">CGU / CGV</a>
           <a href="/legal/confidentialite" className="hover:text-ink underline">Confidentialité</a>
           <a href="/legal/mentions" className="hover:text-ink underline">Mentions légales</a>

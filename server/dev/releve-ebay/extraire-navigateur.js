@@ -21,6 +21,9 @@
       const t = li.querySelector('.s-card__title, .s-item__title')
       const p = li.querySelector('.s-card__price, .s-item__price')
       if (!t || !p) continue
+      // Prix barré : offre acceptée, eBay montre le prix demandé et non le prix
+      // payé (plus bas, inconnu). Vente ignorée.
+      if (/strikethrough/.test(p.className) || p.querySelector('.strikethrough')) continue
       const m = li.textContent.replace(/\s+/g, ' ').match(/Vendu le (\d{1,2} \S+ \d{4})/)
       out.push({
         titre: t.textContent.split('\n')[0].replace(/Nouvelle annonce|La page s'ouvre dans une nouvelle fenêtre ou un nouvel onglet/g, '').trim(),

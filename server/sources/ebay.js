@@ -67,6 +67,50 @@ export function titreAccepte(titre) {
   return !TITRE_ETRANGER.test(titre) && !TITRE_GRADEE.test(titre) && !TITRE_HORS_SUJET.test(titre)
 }
 
+// ── Cartes gradées ───────────────────────────────────────────────────────────
+// Une cote « PSA 10 » ne retient que les ventes françaises dont le titre cite
+// cette société suivie de cette note exacte : ni une autre note (PSA 9), ni une
+// autre société, ni une version brute.
+export const SOCIETES_GRADEES = {
+  PSA: 'psa',
+  CGC: 'cgc',
+  BGS: 'bgs|beckett',
+  PCA: 'pca',
+  'Collect Aura': 'collect ?aura',
+  SGC: 'sgc',
+  Ace: 'ace(?: grading)?',
+}
+export const NOTES_GRADEES = ['10', '9,5', '9', '8,5', '8', '7', '6', '5', '4', '3', '2', '1']
+
+// « PSA » + « 10 » → « PSA 10 » ; null si la société ou la note n'existe pas.
+export function gradationValide(societe, note) {
+  const n = String(note ?? '').trim().replace('.', ',')
+  if (!SOCIETES_GRADEES[societe] || !NOTES_GRADEES.includes(n)) return null
+  return `${societe} ${n}`
+}
+
+export function titreGradeAccepte(titre, gradation) {
+  const m = String(gradation || '').match(/^(.+) (\d+(?:,\d)?)$/)
+  if (!m || !SOCIETES_GRADEES[m[1]]) return false
+  const t = String(titre || '')
+  if (TITRE_ETRANGER.test(t) || TITRE_HORS_SUJET.test(t)) return false
+  // Une autre société dans le titre : comparaison impossible.
+  for (const [nom, motif] of Object.entries(SOCIETES_GRADEES)) {
+    if (nom !== m[1] && mots(motif).test(t)) return false
+  }
+  // Société, puis la note (quelques mots possibles : « PSA Gem Mint 10 ») ;
+  // 9,5 s'écrit aussi 9.5 ; 10 ne doit pas être le début de 10,5 ni 9 de 9,5.
+  const note = m[2].replace(',', '[.,]')
+  const re = new RegExp(String.raw`(?<![\p{L}\d])(?:${SOCIETES_GRADEES[m[1]]})(?!\p{L})[^\d]{0,20}(?<![\d.,])${note}(?![\d]|[.,]\d)`, 'iu')
+  return re.test(t)
+}
+
+// Le titre sans ses mentions « société + note », pour y chercher le numéro de la carte.
+const NOTE_GRADEE = new RegExp(String.raw`(?<![\p{L}\d])(?:${Object.values(SOCIETES_GRADEES).join('|')})(?!\p{L})[^\d]{0,20}\d+(?:[.,]\d)?`, 'giu')
+export function sansNoteGradee(titre) {
+  return String(titre || '').replace(NOTE_GRADEE, ' ')
+}
+
 // Écarte les prix aberrants (écart interquartile) avant la médiane : un
 // vendeur à 999 € ou une annonce à 1 € ne doivent pas déplacer la cote.
 // ── Les 3 dernières ventes ───────────────────────────────────────────────────
@@ -123,6 +167,8 @@ export function dernieresVentes(releves) {
     min: Math.min(...dernieres), max: Math.max(...dernieres),
     derniere: new Date(toutes[0].quand).toISOString(),
     variation: precedente ? (mediane - precedente) / precedente : null,
+    // Les ventes retenues, de la plus récente à la plus ancienne (pages des cartes).
+    ventes: toutes.slice(0, DERNIERES_VENTES).map((v) => ({ prix: v.prix, date: new Date(v.quand).toISOString() })),
   }
 }
 

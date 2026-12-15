@@ -123,6 +123,91 @@ export function PrixParEtat({ parEtat, le, lien }) {
   )
 }
 
+// Cote d'une version gradée (« PSA 10 ») : ses propres ventes eBay françaises,
+// jamais mélangées avec la carte brute. Sans relevé, le lien eBay ouvre les
+// ventes conclues de cette note pour les relever avec le favori.
+const SOCIETES_DEFAUT = ['PSA', 'CGC', 'BGS', 'PCA', 'Collect Aura', 'SGC', 'Ace']
+const NOTES_DEFAUT = ['10', '9,5', '9', '8,5', '8', '7', '6', '5', '4', '3', '2', '1']
+export function CoteGradee({ carte, onInstaller }) {
+  const [choix, setChoix] = useState(() => {
+    try { return JSON.parse(localStorage.getItem('gradation-choisie')) || { societe: 'PSA', note: '10' } } catch { return { societe: 'PSA', note: '10' } }
+  })
+  const [listes, setListes] = useState({ societes: SOCIETES_DEFAUT, notes: NOTES_DEFAUT })
+  const [data, setData] = useState(null)
+  const [erreur, setErreur] = useState(null)
+
+  useEffect(() => { api('/api/gradations').then(setListes).catch(() => {}) }, [])
+  useEffect(() => {
+    try { localStorage.setItem('gradation-choisie', JSON.stringify(choix)) } catch {}
+    setData(null); setErreur(null)
+    api(`/api/cartes/${encodeURIComponent(carte.id)}/gradee?societe=${encodeURIComponent(choix.societe)}&note=${encodeURIComponent(choix.note)}`)
+      .then(setData).catch((e) => setErreur(e.message))
+  }, [carte.id, choix])
+
+  const r = data?.releve
+  const gradation = data?.gradation || `${choix.societe} ${choix.note}`
+  return (
+    <div className="mt-6 rise">
+      <div className="flex flex-wrap items-end gap-3">
+        <label className="grid gap-1 text-sm">
+          <span className="text-ink-soft">Société</span>
+          <select value={choix.societe} onChange={(e) => setChoix((c) => ({ ...c, societe: e.target.value }))} className="field">
+            {listes.societes.map((s) => <option key={s} value={s}>{s}</option>)}
+          </select>
+        </label>
+        <label className="grid gap-1 text-sm">
+          <span className="text-ink-soft">Note</span>
+          <select value={choix.note} onChange={(e) => setChoix((c) => ({ ...c, note: e.target.value }))} className="field tabular">
+            {listes.notes.map((n) => <option key={n} value={n}>{n}</option>)}
+          </select>
+        </label>
+        {data?.dejaRelevees?.length > 0 && (
+          <p className="text-xs text-ink-soft pb-2">Déjà relevées : {data.dejaRelevees.map((g) => (
+            <button key={g} type="button" onClick={() => { const m = g.match(/^(.+) (\S+)$/); if (m) setChoix({ societe: m[1], note: m[2] }) }}
+              className="underline underline-offset-2 hover:text-ink cursor-pointer mr-1.5">{g}</button>
+          ))}</p>
+        )}
+      </div>
+
+      {erreur && <p className="text-down font-semibold mt-4">{erreur}</p>}
+      {!data && !erreur && <div className="skeleton h-28 mt-4" />}
+      {data && (r ? (
+        <div className="mt-4 rounded-2xl bg-nuit text-white p-5">
+          <p className="text-sm text-white/70">Médiane des {r.nb > 1 ? `${r.nb} dernières ventes` : 'dernière vente'} eBay en {gradation}, cartes françaises</p>
+          <div className="flex items-end gap-4 mt-1">
+            <p className="font-display font-extrabold text-5xl leading-none"><CountUp value={r.mediane} format={(n) => euro(n)} /></p>
+            {r.variation !== null && r.variation !== undefined && <span className="pb-1 rounded-full bg-surface px-2 py-0.5"><Variation value={r.variation} /></span>}
+          </div>
+          <ul className="text-xs text-white/70 mt-3 tabular grid gap-0.5">
+            {(r.ventes || []).map((v, i) => <li key={i}>{new Date(v.date).toLocaleDateString('fr-FR')} : {euro(v.prix)}</li>)}
+          </ul>
+          {r.nb < 3 && <p className="text-xs text-poke-yellow mt-2">Peu de ventes en {gradation} : prix indicatif, à confirmer par d'autres relevés.</p>}
+        </div>
+      ) : (
+        <div className="mt-4 rounded-2xl border border-line p-5">
+          <p className="font-bold">Pas encore de vente relevée en {gradation}</p>
+          <p className="text-sm text-ink-soft mt-1">
+            Ouvre les ventes conclues ci-dessous, puis clique sur ton favori « Relever sur PokeStars » : seules les ventes françaises
+            en {gradation} exactement seront gardées.
+          </p>
+        </div>
+      ))}
+
+      {data?.liens && (
+        <div className="grid sm:grid-cols-2 gap-2.5 mt-3">
+          <Lien href={data.liens.ebayVendus} sub={`Françaises en ${gradation}, prix réellement payés`}
+            onClick={() => memoriserRecherche(data.liens.ebayVendus, { ...carte, gradation })}>eBay, ventes conclues {gradation}</Lien>
+          <Lien href={data.liens.ebay} sub={`Françaises en ${gradation} en vente`}>eBay, annonces {gradation}</Lien>
+        </div>
+      )}
+      <p className="text-sm text-ink-soft mt-3">
+        La cote gradée vient uniquement des ventes eBay relevées pour cette note.{' '}
+        <button onClick={onInstaller} className="font-semibold text-ink underline underline-offset-2 cursor-pointer">Installer le favori</button>
+      </p>
+    </div>
+  )
+}
+
 function Lien({ href, children, sub, onClick, accent }) {
   if (!href) return null
   return (
@@ -145,6 +230,8 @@ export function CarteDetail({ carte, token, onLogin, onClose, onBourse }) {
   const [error, setError] = useState(null)
   const [ajout, setAjout] = useState('idle')
   const [installer, setInstaller] = useState(false)
+  // « Brute » : prix de la carte telle quelle ; « Gradée » : cote d'une note précise (PSA 10…).
+  const [version, setVersion] = useState('brute')
 
   useEffect(() => {
     api(`/api/cartes/${encodeURIComponent(carte.id)}`).then(setData).catch((e) => setError(e.message))
@@ -251,6 +338,16 @@ export function CarteDetail({ carte, token, onLogin, onClose, onBourse }) {
 
             {data && (
               <>
+                <div className="mt-6 inline-flex rounded-full border border-line p-1" role="group" aria-label="Version de la carte">
+                  {[['brute', 'Brute'], ['gradee', 'Gradée']].map(([v, l]) => (
+                    <button key={v} type="button" aria-pressed={version === v} onClick={() => setVersion(v)}
+                      className={`rounded-full px-4 py-1.5 text-sm font-semibold cursor-pointer ${version === v ? 'bg-ink text-screen' : 'text-ink-soft hover:text-ink'}`}>{l}</button>
+                  ))}
+                </div>
+
+                {version === 'gradee' && <CoteGradee carte={carte} onInstaller={() => setInstaller(true)} />}
+
+                {version === 'brute' && <>
                 {data.prix ? (
                   <div className="mt-6 rounded-2xl bg-nuit text-white p-5 rise">
                     <p className="text-sm text-white/70">{SOURCES[data.prix.source]?.titre}</p>
@@ -306,6 +403,7 @@ export function CarteDetail({ carte, token, onLogin, onClose, onBourse }) {
                     </p>
                   </div>
                 )}
+                </>}
 
                 <div className="mt-6 rounded-2xl border-2 border-ink p-4 flex flex-wrap items-center gap-4 justify-between">
                   <div>
@@ -318,6 +416,7 @@ export function CarteDetail({ carte, token, onLogin, onClose, onBourse }) {
                   <button onClick={onBourse} className="btn btn-sm">{b?.nb_offres > 0 ? 'Voir les annonces' : 'Voir la Bourse'}</button>
                 </div>
 
+                {version === 'brute' && <>
                 <h3 className="font-bold mt-6 mb-2">Acheter ou comparer ailleurs</h3>
                 <div className="grid sm:grid-cols-2 gap-2.5">
                   <Lien accent href={data.liens.cardmarketFr || data.liens.cardmarket} sub="Filtre « Français » à cocher sur Cardmarket"
@@ -331,6 +430,7 @@ export function CarteDetail({ carte, token, onLogin, onClose, onBourse }) {
                   Le prix affiché vient de Cardmarket et se met à jour tout seul chaque jour. Pour comparer avec les ventes eBay : ouvre « eBay, ventes conclues », puis clique sur ton favori « Relever sur PokeStars ».{' '}
                   <button onClick={() => setInstaller(true)} className="font-semibold text-ink underline underline-offset-2 cursor-pointer">Installer le favori</button>
                 </p>
+                </>}
 
                 <div className="mt-6 flex flex-wrap items-center gap-3">
                   {possedes > 0 ? (

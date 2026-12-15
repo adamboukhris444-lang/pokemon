@@ -8,7 +8,7 @@
 // pas tout relire à chaque ouverture de la collection.
 import { pool } from './db.js'
 import { prixActuelsProduits } from './catalogue-prix.js'
-import { prixCartes, infosRarete, prixPourExemplaire } from './cartes.js'
+import { prixCartes, infosRarete, prixPourExemplaire, gradationDeEtat, cotesGradees } from './cartes.js'
 import { noterCote } from './portefeuille.js'
 
 const norm = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
@@ -94,11 +94,25 @@ export async function syncCotesCollection(userId, { force = false } = {}) {
   }
   const prixCarte = idsCartes.size ? await prixCartes([...new Set(idsCartes.values())]).catch(() => ({})) : {}
 
+  // Cartes gradées (« Gradée — PSA 10 ») : cote tirée des seules ventes eBay
+  // de cette note, relevées pour la carte. Sans relevé, la cote reste inchangée.
+  const parGradation = new Map()
+  for (const it of cartes) {
+    const g = gradationDeEtat(it.etat)
+    if (g && idsCartes.has(it.id)) parGradation.set(g, [...(parGradation.get(g) || []), idsCartes.get(it.id)])
+  }
+  const prixGrades = {}
+  for (const [g, ids] of parGradation) prixGrades[g] = await cotesGradees([...new Set(ids)], g).catch(() => ({}))
+
   let maj = 0
   for (const it of items) {
     // Carte : prix de sa langue (française : prix FR selon l'état ; autre
     // langue : cote Cardmarket toutes langues).
-    const p = it.type === 'carte' ? prixPourExemplaire(prixCarte[idsCartes.get(it.id)], it) : prixScelles[nomCatalogue(it.nom)]
+    const gradation = it.type === 'carte' ? gradationDeEtat(it.etat) : null
+    const grade = gradation ? prixGrades[gradation]?.[idsCartes.get(it.id)] : null
+    const p = gradation
+      ? (grade ? { prix: grade.mediane, source: 'ebay_gradee' } : null)
+      : it.type === 'carte' ? prixPourExemplaire(prixCarte[idsCartes.get(it.id)], it) : prixScelles[nomCatalogue(it.nom)]
     const prix = Math.round(Number(p?.prix) * 100) / 100
     if (it.type === 'carte' && idsCartes.has(it.id) && !it.carte_id) {
       await pool.query(`UPDATE item SET carte_id = $2 WHERE id = $1`, [it.id, idsCartes.get(it.id)]).catch(() => {})

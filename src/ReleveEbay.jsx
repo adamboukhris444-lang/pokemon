@@ -156,6 +156,9 @@ function script() {
       var t = li.querySelector('.s-card__title, .s-item__title')
       var p = li.querySelector('.s-card__price, .s-item__price')
       if (!t || !p) continue
+      // Prix barré : offre acceptée, eBay montre le prix demandé et non le prix
+      // payé (plus bas, inconnu). Vente ignorée.
+      if (/strikethrough/.test(p.className) || p.querySelector('.strikethrough')) continue
       var date = (li.innerText.match(/Vendu le [^\n]+/) || [null])[0]
       ventes.push({ titre: t.innerText.split('\n')[0].trim(), prix: p.innerText.trim(), date: date })
     }
@@ -373,7 +376,7 @@ function ReleveEbayContenu({ charge, token, onLogin, onOuvrirCarte }) {
       ? api('/api/catalogue/releve-ebay-lot', { token, method: 'POST', body: { noms: carte.noms, ventes: charge.ventes } })
       : carte.type === 'produit'
       ? api('/api/catalogue/releve-ebay', { token, method: 'POST', body: { nom: carte.name, ventes: charge.ventes } })
-      : api(`/api/cartes/${encodeURIComponent(carte.id)}/releve-ebay`, { token, method: 'POST', body: { ventes: charge.ventes } })
+      : api(`/api/cartes/${encodeURIComponent(carte.id)}/releve-ebay`, { token, method: 'POST', body: { ventes: charge.ventes, gradation: carte.gradation || undefined } })
     requete
       .then((r) => { setEtat({ statut: 'ok', ...r }); confettis(window.innerWidth / 2, window.innerHeight / 3) })
       .catch((e) => setEtat({ statut: 'erreur', message: e.message }))
@@ -406,7 +409,7 @@ function ReleveEbayContenu({ charge, token, onLogin, onOuvrirCarte }) {
           <ArticleImage src={carte.image} alt={carte.name} categorie="Carte" className="w-16 rounded-lg bg-screen" />
           <div>
             <p className="text-sm text-ink-soft">{carte.type === 'categorie' || carte.type === 'cartes' ? 'Relevé groupé' : carte.type === 'produit' ? 'Produit scellé' : `${carte.setName}, n° ${carte.number}`}</p>
-            <h1 className="text-3xl leading-tight">{carte.type === 'categorie' ? `Tous les ${carte.name}` : carte.type === 'cartes' ? `Cartes ${carte.name}` : carte.name}</h1>
+            <h1 className="text-3xl leading-tight">{carte.type === 'categorie' ? `Tous les ${carte.name}` : carte.type === 'cartes' ? `Cartes ${carte.name}` : carte.name}{carte.gradation ? ` — ${carte.gradation}` : ''}</h1>
           </div>
         </div>
 
@@ -440,7 +443,7 @@ function ReleveEbayContenu({ charge, token, onLogin, onOuvrirCarte }) {
 
         {etat.statut === 'ok' && !etat.lot && (
           <>
-            <p className="text-sm text-ink-soft">Médiane des ventes eBay conclues, version française</p>
+            <p className="text-sm text-ink-soft">Médiane des ventes eBay conclues, version française{carte.gradation ? ` gradée ${carte.gradation}` : ''}</p>
             <div className="flex items-end gap-4 mt-1">
               <p className="font-display font-extrabold text-5xl leading-none pop">{euro(r.mediane)}</p>
               {r.variation !== null && (
@@ -449,7 +452,7 @@ function ReleveEbayContenu({ charge, token, onLogin, onOuvrirCarte }) {
             </div>
             <p className="text-sm text-ink-soft mt-4">
               Prix : médiane des {r.nb} dernière{r.nb > 1 ? 's' : ''} vente{r.nb > 1 ? 's' : ''}, de {euro(r.min)} à {euro(r.max)}.
-              {' '}{r.total} vente{r.total > 1 ? 's' : ''} française{r.total > 1 ? 's' : ''} relevée{r.total > 1 ? 's' : ''} au total pour cet article ; sur cette page, les autres langues, gradées, lots, accessoires et mauvais numéros sont écartés.
+              {' '}{r.total} vente{r.total > 1 ? 's' : ''} française{r.total > 1 ? 's' : ''} relevée{r.total > 1 ? 's' : ''} au total pour cet article ; sur cette page, {carte.gradation ? `les autres langues, les autres notes ou sociétés, les cartes brutes` : 'les autres langues, gradées'}, lots, accessoires et mauvais numéros sont écartés.
             </p>
             <div className="flex flex-wrap gap-3 mt-6">
               {carte.type === 'produit'

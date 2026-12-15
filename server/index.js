@@ -1,4 +1,5 @@
 import express from 'express'
+import { COMPANION_SETS } from './sets-compagnons.js'
 import cors from 'cors'
 import cookieParser from 'cookie-parser'
 import 'dotenv/config'
@@ -21,6 +22,7 @@ import { photosRouter } from './photos.js'
 import { rachatRouter, ensureRachatTables } from './rachat.js'
 import { confianceRouter, ensureConfianceTables } from './confiance.js'
 import { notificationsRouter, ensureNotificationsTables } from './notifications.js'
+import { suiviColisRouter, ensureSuiviColisTables } from './suivi-colis.js'
 import { promoRouter, ensurePromoTables } from './promo.js'
 import { stripeRouter, ensureStripeTables, apresAction, webhookStripe } from './stripe.js'
 import { videosRouter, ensureVideosTables } from './videos.js'
@@ -30,7 +32,7 @@ import { cardmarketGuideRouter, ensureGuideTables, planifierGuide } from './card
 import { scanRouter } from './scan-classeur.js'
 import { compteRouter, ensureCompteTables, limite } from './compte.js'
 import { aideRouter } from './aide.js'
-import { seoRouter, sansWww } from './seo.js'
+import { seoRouter, sansWww, extensions } from './seo.js'
 import { scanPromoFr, scanCorrige } from './scans-promos.js'
 
 const googleOAuthClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID)
@@ -88,6 +90,7 @@ app.use(aideRouter)
 app.use(marketRouter)
 app.use(confianceRouter)
 app.use(notificationsRouter)
+app.use(suiviColisRouter)
 app.use(promoRouter)
 app.use(cartesRouter)
 app.use(portefeuilleRouter)
@@ -187,7 +190,7 @@ async function ensureTables() {
   `)
 }
 
-ensureTables().then(ensureMarketTables).then(ensureNotificationsTables).then(ensurePromoTables).then(ensureCompteTables).then(ensureCartesTables).then(ensurePortefeuilleTables).then(ensureCataloguePrixTables).then(ensureMessagerieTables).then(ensureConfianceTables).then(ensureVideosTables).then(ensureStripeTables).then(ensureRachatTables).then(ensureCardmarketTables).then(planifierCardmarket).then(ensureGuideTables).then(planifierGuide).catch(console.error)
+ensureTables().then(ensureMarketTables).then(ensureNotificationsTables).then(ensureSuiviColisTables).then(ensurePromoTables).then(ensureCompteTables).then(ensureCartesTables).then(ensurePortefeuilleTables).then(ensureCataloguePrixTables).then(ensureMessagerieTables).then(ensureConfianceTables).then(ensureVideosTables).then(ensureStripeTables).then(ensureRachatTables).then(ensureCardmarketTables).then(planifierCardmarket).then(ensureGuideTables).then(planifierGuide).catch(console.error)
 
 async function fetchFrenchName(speciesUrl) {
   try {
@@ -838,18 +841,7 @@ app.get('/api/societes-gradation', async (req, res) => {
   }
 })
 
-// Sets compagnons : sous-sets à fusionner automatiquement (ex: Coffre Étincelant)
-const COMPANION_SETS = {
-  '30th':     '30th-c',     // 30e Anniversaire + Collection Classique (30 réimpressions historiques)
-  'sm115':    'sma',        // Destinées Occultes + Coffre Étincelant (Shiny Vault)
-  'swsh4.5':  'swsh4.5sv',  // Destinées Radieuses + Coffre Étincelant
-  'cel25':    'cel25cc',    // Célébrations + Collection Classique (25 cartes supplémentaires)
-  'swsh9':    'swsh9tg',    // Stars Étincelantes + Galerie de Dresseurs (30 cartes TG01-TG30)
-  'swsh10':   'swsh10tg',   // Astres Radieux + Galerie de Dresseurs
-  'swsh11':   'swsh11tg',   // Origine Perdue + Galerie de Dresseurs
-  'swsh12':   'swsh12tg',   // Tempête Argentée + Galerie de Dresseurs
-  'swsh12.5': 'swsh12.5gg', // Zénith Suprême + Galerie Galaroise (70 cartes GG01-GG70)
-}
+// Sets compagnons (Coffre Étincelant, Galerie de Dresseurs…) : voir sets-compagnons.js.
 
 // Le code TCGdex d'un set compagnon ne correspond pas toujours au code
 // pokemontcg.io (utilisé en repli quand TCGdex n'a pas d'image) : la simple
@@ -1070,6 +1062,14 @@ async function raretesDuSet(setId) {
   raretesDesSets.set(setId, { at: Date.now(), raretes })
   return raretes
 }
+
+// Toutes les extensions TCGdex par série, plus récentes d'abord (page /extensions).
+app.get('/api/extensions-series', async (req, res) => {
+  try { res.set('Cache-Control', 'public, max-age=3600').json(await extensions()) } catch (err) {
+    console.warn('[extensions]', err.message)
+    res.status(502).json({ error: 'Liste des extensions indisponible pour le moment.' })
+  }
+})
 
 app.get('/api/sets/:setId/raretes', async (req, res) => {
   const { setId } = req.params

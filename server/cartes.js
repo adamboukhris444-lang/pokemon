@@ -37,6 +37,9 @@ export async function ensureCartesTables() {
       created_at  timestamptz NOT NULL DEFAULT now()
     );
     CREATE INDEX IF NOT EXISTS ebay_releve_carte_idx ON ebay_releve(carte_id, created_at DESC);
+    -- Version gradée relevée (« PSA 10 ») ; NULL pour la carte brute. Les cotes
+    -- brute et gradées ne se mélangent jamais.
+    ALTER TABLE ebay_releve ADD COLUMN IF NOT EXISTS gradation varchar(30);
     -- Relevés Cardmarket des offres en français (?language=2), envoyés par le
     -- bouton depuis la page produit du membre : Cardmarket bloque les requêtes
     -- automatiques du serveur.
@@ -94,11 +97,12 @@ function normaliserTcgplayer(tp) {
 // Recherche eBay restreinte aux cartes à l'unité françaises non gradées. Les
 // valeurs d'aspect sont encodées deux fois : c'est le format qu'emploie eBay
 // dans ses propres liens de filtres (vérifié sur ebay.fr).
-function lienEbay(q) {
+function lienEbay(q, { gradee = false } = {}) {
   const aspect = (v) => encodeURIComponent(encodeURIComponent(v))
   return `https://www.ebay.fr/sch/${ebay.CATEGORIE_CARTES}/i.html?_nkw=${encodeURIComponent(q)}`
-    + `&${aspect('Langue')}=${aspect('Français')}&${aspect('Gradée')}=${aspect('Non')}`
+    + `&${aspect('Langue')}=${aspect('Français')}&${aspect('Gradée')}=${aspect(gradee ? 'Oui' : 'Non')}`
 }
+const PARAMS_VENDUS = '&LH_Sold=1&LH_Complete=1&LH_PrefLoc=1'
 
 // Page produit Cardmarket, offres en français uniquement (language=2 : c'est
 // le code de Cardmarket, « FR » n'est pas reconnu). L'identifiant produit vient
@@ -222,9 +226,11 @@ async function bourseInterne(c) {
 
 // Prix eBay d'une carte : médiane de ses 3 ventes les plus récentes, tous
 // relevés confondus (voir dernieresVentes).
-async function releves(ids) {
+// gradation : null pour la carte brute, « PSA 10 » pour cette version gradée.
+async function releves(ids, gradation = null) {
   const { rows } = await pool.query(
-    `SELECT carte_id, ventes, created_at FROM ebay_releve WHERE carte_id = ANY($1) ORDER BY created_at DESC, id DESC`, [ids])
+    `SELECT carte_id, ventes, created_at FROM ebay_releve WHERE carte_id = ANY($1) AND gradation IS NOT DISTINCT FROM $2
+     ORDER BY created_at DESC, id DESC`, [ids, gradation])
   const parCarte = {}
   for (const r of rows) (parCarte[r.carte_id] ||= []).push(r)
   const out = {}
@@ -246,6 +252,9 @@ async function releves(ids) {
 // référence Cardmarket, elle est écartée (plus du double) ou ramenée vers la
 // référence (pondération selon le nombre de ventes).
 export const VENTES_FIABLES = ebay.DERNIERES_VENTES
+// Extensions dont le prix d'une carte suit d'abord ses ventes eBay (voir prixCartes).
+// Règne Delta (me06), 30ᵉ Anniversaire (30th) et sa Collection Classique (30th-c).
+const SETS_COTES_SUR_VENTES = /^(me06|30th)-/
 
 // Prix des offres Première édition et Édition 2 d'un relevé, quand il a des
 // offres Première édition ; null sinon.
@@ -400,7 +409,14 @@ export async function prixCartes(ids, options) {
     // Avec au moins 10 € d'écart : une carte à quelques euros se vend sur eBay
     // à un prix plancher (3,90 € contre 0,78 € chez Cardmarket).
     const guideTrompeur = ref && e && e.nb >= VENTES_FIABLES && e.mediane > ref * 2 && e.mediane - ref > 10
-    if (f) out[id] = { ...base, prix: f.prix, variation: f.variation, source: 'cardmarket_fr' }
+    // Extensions cotées sur les ventes (demande utilisateur, Règne Delta) : la
+    // médiane des 3 dernières ventes eBay françaises passe avant Cardmarket.
+    // Avec moins de 3 ventes, seulement si elle reste dans un facteur 2 du
+    // guide Cardmarket (une vente isolée peut être un lot ou une erreur).
+    const parVentes = e && SETS_COTES_SUR_VENTES.test(id)
+      && (e.nb >= VENTES_FIABLES || !ref || (e.mediane <= ref * 2 && e.mediane >= ref / 2))
+    if (parVentes) { out[id] = { ...base, prix: e.mediane, variation: e.variation, source: 'ebay' }; continue }
+    if (f) out[id] ={ ...base, prix: f.prix, variation: f.variation, source: 'cardmarket_fr' }
     else if (guideTrompeur) out[id] = { ...base, prix: e.mediane, variation: e.variation, source: 'ebay' }
     else if (ref) out[id] = { ...base, prix: ref, variation: g.variation ?? null, source: 'cardmarket' }
     else if (e) out[id] = { ...base, prix: e.mediane, variation: e.variation, source: 'ebay' }
@@ -484,10 +500,12 @@ export function lirePrixEuro(texte) {
 
 // Une vente n'est retenue que si son titre mentionne le numéro de la carte :
 // la recherche eBay ramène parfois des cartes voisines.
-export function venteRetenue(v, numero) {
+export function venteRetenue(v, numero, gradation = null) {
   const n = String(numero || '').split('/')[0].replace(/^0+/, '')
-  if (!titreOk(v.titre)) return false
-  if (n && !new RegExp(String.raw`(?<!\d)0*${n}(?!\d)`).test(v.titre)) return false
+  if (gradation ? !ebay.titreGradeAccepte(v.titre, gradation) : !titreOk(v.titre)) return false
+  // Titre gradé : la note (« PSA 10 ») ne doit pas passer pour le numéro n° 10.
+  const titre = gradation ? ebay.sansNoteGradee(v.titre) : v.titre
+  if (n && !new RegExp(String.raw`(?<!\d)0*${n}(?!\d)`).test(titre)) return false
   return true
 }
 const titreOk = (t) => ebay.titreAccepte(String(t || ''))
@@ -525,20 +543,72 @@ cartesRouter.get('/api/cartes/:id', async (req, res) => {
   }
 })
 
+// Cote d'une version gradée (?societe=PSA&note=10) : médiane de ses 3 dernières
+// ventes eBay françaises relevées, et le lien eBay pour en relever d'autres.
+// Les versions déjà relevées pour cette carte sont listées pour les proposer.
+cartesRouter.get('/api/cartes/:id/gradee', async (req, res) => {
+  const gradation = ebay.gradationValide(String(req.query.societe || ''), String(req.query.note || ''))
+  if (!gradation) return res.status(400).json({ error: 'Choisis une société et une note de gradation.' })
+  try {
+    const c = await prixCarte(req.params.id)
+    const [releve, { rows }] = await Promise.all([
+      releves([c.id], gradation).then((r) => r[c.id] || null),
+      pool.query(`SELECT gradation, count(*)::int AS releves FROM ebay_releve WHERE carte_id = $1 AND gradation IS NOT NULL GROUP BY 1 ORDER BY 1`, [c.id]),
+    ])
+    const q = `${c.nom} ${c.numero} ${gradation.replace(',', '.')}`
+    res.json({
+      gradation, releve,
+      dejaRelevees: rows.map((r) => r.gradation),
+      liens: { ebayVendus: `${lienEbay(q, { gradee: true })}${PARAMS_VENDUS}`, ebay: lienEbay(q, { gradee: true }) },
+    })
+  } catch (err) {
+    console.error('[cartes/gradee]', err.message)
+    res.status(502).json({ error: 'Cote gradée indisponible pour le moment.' })
+  }
+})
+
+// « Gradée — PSA 10 » (état d'un exemplaire de la collection) → « PSA 10 » ; null sinon.
+export function gradationDeEtat(etat) {
+  const m = String(etat || '').match(/^Gradée\s*[—–-]\s*(.+?)\s+(\d+(?:[.,]\d)?)$/)
+  return m ? ebay.gradationValide(m[1], m[2]) : null
+}
+// Cote gradée de plusieurs cartes pour une même note : { id: { mediane, nb, … } }.
+export const cotesGradees = (ids, gradation) => releves(ids, gradation)
+
+export const SOCIETES_NOTES_GRADEES = { societes: Object.keys(ebay.SOCIETES_GRADEES), notes: ebay.NOTES_GRADEES }
+cartesRouter.get('/api/gradations', (req, res) => res.json(SOCIETES_NOTES_GRADEES))
+
+// Fiche d'une carte pour les pages lues par Google (seo.js) : infos TCGdex,
+// prix retenu et ses dernières ventes eBay. Lève une erreur si la carte n'existe pas.
+export async function ficheCarte(id) {
+  const c = await prixCarte(id)
+  const [prix, releve] = await Promise.all([
+    prixCartes([c.id], { completer: false }).then((p) => p[c.id] || null).catch(() => null),
+    releves([c.id]).then((r) => r[c.id] || null).catch(() => null),
+  ])
+  return { ...c, prix, ventes: releve?.ventes || [] }
+}
+export { prixCarte }
+
 // Reçoit les ventes lues sur la page eBay par le bouton de relevé, ne garde que
 // les cartes françaises brutes de ce numéro, et enregistre leur médiane.
 cartesRouter.post('/api/cartes/:id/releve-ebay', authMiddleware, async (req, res) => {
   const brutes = Array.isArray(req.body?.ventes) ? req.body.ventes.slice(0, 300) : []
   if (!brutes.length) return res.status(400).json({ error: 'Aucune vente reçue : lance le bouton depuis la page eBay des ventes conclues.' })
+  // Relevé d'une version gradée (« PSA 10 ») : seules ses ventes comptent.
+  const gradation = req.body?.gradation ? ebay.gradationValide(...String(req.body.gradation).split(/ (?=[\d,.]+$)/)) : null
+  if (req.body?.gradation && !gradation) return res.status(400).json({ error: 'Gradation inconnue.' })
   try {
     const carte = await prixCarte(req.params.id)
     const lues = brutes.map((v) => ({ titre: String(v.titre || '').slice(0, 200), prix: lirePrixEuro(v.prix), date: v.date ? String(v.date).slice(0, 40) : null }))
     const enEuros = lues.filter((v) => v.prix)
-    const retenues = enEuros.filter((v) => venteRetenue(v, carte.numero))
+    const retenues = enEuros.filter((v) => venteRetenue(v, carte.numero, gradation))
     // Une seule vente suffit : les petites cartes se vendent rarement.
     if (!retenues.length) {
       return res.status(422).json({
-        error: `Aucune vente exploitable sur ${brutes.length} : il faut des cartes françaises non gradées, au bon numéro.`,
+        error: gradation
+          ? `Aucune vente exploitable sur ${brutes.length} : il faut des cartes françaises en ${gradation} exactement, au bon numéro.`
+          : `Aucune vente exploitable sur ${brutes.length} : il faut des cartes françaises non gradées, au bon numéro.`,
         lues: brutes.length, retenues: retenues.length,
       })
     }
@@ -548,12 +618,12 @@ cartesRouter.post('/api/cartes/:id/releve-ebay', authMiddleware, async (req, res
     // les perdait pour toujours (ex. 2 vraies ventes noyées parmi des accessoires).
     const gardees = retenues
     const { rows: [r] } = await pool.query(
-      `INSERT INTO ebay_releve (carte_id, user_id, mediane, nb, min, max, ecartees, ventes)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
-      [carte.id, req.user.id, prix.toFixed(2), retenus.length, retenus[0], retenus.at(-1), brutes.length - retenus.length, JSON.stringify(gardees)]
+      `INSERT INTO ebay_releve (carte_id, user_id, mediane, nb, min, max, ecartees, ventes, gradation)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
+      [carte.id, req.user.id, prix.toFixed(2), retenus.length, retenus[0], retenus.at(-1), brutes.length - retenus.length, JSON.stringify(gardees), gradation]
     )
-    const releve = (await releves([carte.id]))[carte.id]
-    res.status(201).json({ id: r.id, carte: { id: carte.id, nom: carte.nom, numero: carte.numero, extension: carte.extension }, releve, lues: brutes.length })
+    const releve = (await releves([carte.id], gradation))[carte.id]
+    res.status(201).json({ id: r.id, carte: { id: carte.id, nom: carte.nom, numero: carte.numero, extension: carte.extension }, gradation, releve, lues: brutes.length })
   } catch (err) {
     console.error('[releve-ebay]', err.message)
     res.status(500).json({ error: 'Le relevé n\'a pas pu être enregistré.' })
@@ -762,7 +832,7 @@ cartesRouter.get('/api/tendances/cartes', async (req, res) => {
   try {
     const { rows } = await pool.query(
       `SELECT c.id, c.name, c.image, c.set_name, c.number FROM carte c
-       WHERE c.id IN (SELECT DISTINCT carte_id FROM ebay_releve)`)
+       WHERE c.id IN (SELECT DISTINCT carte_id FROM ebay_releve WHERE gradation IS NULL)`)
     const parId = await prixCartes(rows.map((r) => r.id), { completer: false })
     const cartes = rows
       .filter((r) => parId[r.id]?.prix)
