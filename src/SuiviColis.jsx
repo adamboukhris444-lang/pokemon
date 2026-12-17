@@ -2,12 +2,14 @@ import { useEffect, useState } from 'react'
 import VideoColis from './VideoColis.jsx'
 import { api } from './ui.jsx'
 
-// ── Suivi transporteur (La Poste : Lettre suivie, Colissimo, Chronopost) ────
-// État du colis lu chez La Poste par le serveur, avec ses dernières étapes.
+// ── Suivi transporteur ──────────────────────────────────────────────────────
+// État du colis lu par le serveur, avec ses dernières étapes : chez La Poste
+// (Lettre suivie, Colissimo, Chronopost) ou, pour les autres transporteurs
+// (Mondial Relay, Colis Privé, Relais Colis, UPS, DHL…), via Ship24.
 
 const STATUT_COLIS = {
-  attente: { label: 'Pas encore scanné par La Poste', cls: 'bg-screen border border-line text-ink-soft' },
-  introuvable: { label: 'Pas encore scanné par La Poste', cls: 'bg-screen border border-line text-ink-soft' },
+  attente: { label: 'Pas encore scanné', cls: 'bg-screen border border-line text-ink-soft' },
+  introuvable: { label: 'Pas encore scanné', cls: 'bg-screen border border-line text-ink-soft' },
   en_route: { label: 'En route', cls: 'bg-poke-yellow/30 text-ink' },
   distribution: { label: 'En cours de livraison', cls: 'bg-poke-yellow/30 text-ink' },
   probleme: { label: 'Souci de livraison', cls: 'bg-down/15 text-down' },
@@ -23,13 +25,16 @@ function ColisTransporteur({ titre, c, actif }) {
   const [ouvert, setOuvert] = useState(false)
   if (!c) return null
   const st = STATUT_COLIS[c.statut] || STATUT_COLIS.attente
+  const qui = c.transporteur === 'ship24' ? (c.produit || 'le transporteur') : 'La Poste'
+  const label = (c.statut === 'attente' || c.statut === 'introuvable') ? `Pas encore scanné par ${qui}` : st.label
   const evts = c.evenements || []
   return (
     <div className="mt-2 text-xs">
       <div className="flex items-center gap-2 flex-wrap">
         <span className="text-ink-soft">{titre} :</span>
         <span className="tabular font-semibold">{c.numero}</span>
-        {actif && <span className={`font-bold px-2 py-0.5 rounded-full ${st.cls}`}>{st.label}</span>}
+        {c.transporteur === 'ship24' && c.produit && <span className="text-ink-soft">({c.produit})</span>}
+        {actif && <span className={`font-bold px-2 py-0.5 rounded-full ${st.cls}`}>{label}</span>}
       </div>
       {actif && evts[0] && (
         <p className="mt-1">
@@ -49,7 +54,7 @@ function ColisTransporteur({ titre, c, actif }) {
         </ol>
       )}
       {actif && c.statut === 'non_suivi' && (
-        <p className="mt-1 text-ink-soft">Ce numéro n'est pas un envoi La Poste (Mondial Relay, Relais Colis…) : suis-le sur le site du transporteur.</p>
+        <p className="mt-1 text-ink-soft">Le suivi automatique n'a pas pu lire ce numéro : suis-le sur le site du transporteur.</p>
       )}
     </div>
   )

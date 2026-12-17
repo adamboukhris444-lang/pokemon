@@ -8,6 +8,9 @@
 // Cartes gradées (relever-gradees.mjs) : ajouter gradee: true, les ventes sont
 // alors lues sans le filtre « Gradée » (beaucoup de vendeurs ne le renseignent
 // pas : la note est lue dans le titre) et chacune garde sa recherche.
+// Si eBay bloque les recherches (page d'erreur « robot », statut 403), le
+// relevé s'arrête aussitôt, sans réessayer, et envoie les ventes déjà lues ;
+// window.__faites donne le nombre de recherches terminées.
 // Retourne tout de suite « lancé » ; window.__etat suit l'avancement.
 (() => {
   const recherches = (window.__releve && window.__releve.recherches) || []
@@ -34,29 +37,44 @@
     }
     return out
   }
-  window.__etat = 'en cours'
-  ;(async () => {
-    const vues = new Set(), all = []
-    for (const q of recherches) {
-      for (let pg = 1; pg <= 8; pg++) {
-        const html = await (await fetch(base + encodeURIComponent(q) + '&_pgn=' + pg, { credentials: 'include' })).text()
-        if (/signin\.ebay/.test(html) && !/srp-results/.test(html)) { window.__etat = 'erreur : connexion eBay demandée'; return }
-        const v = lire(new DOMParser().parseFromString(html, 'text/html'))
-        for (const x of v) {
-          const k = (gradee ? q + '|' : '') + x.titre + '|' + x.prix + '|' + x.date
-          if (!vues.has(k)) { vues.add(k); all.push(gradee ? { ...x, recherche: q } : x) }
-        }
-        window.__etat = q + ' page ' + pg + ' : ' + all.length
-        await new Promise((r) => setTimeout(r, 1200))
-        if (v.length < 200) break
-      }
-    }
-    window.__etat = 'envoi ' + all.length
+  // Dernier élément envoyé : un repère (sans prix, ignoré à l'enregistrement)
+  // qui dit combien de recherches ont été terminées et si eBay a bloqué.
+  const envoyer = (all, bloque = false) => {
+    all = [...all, { repere: 'fin', faites: window.__faites, total: recherches.length, bloque }]
     const f = document.createElement('form')
     f.method = 'POST'; f.action = 'http://127.0.0.1:3999/'; f.target = '_self'
     const t = document.createElement('input')
     t.type = 'hidden'; t.name = 'd'; t.value = JSON.stringify(all)
     f.appendChild(t); document.body.appendChild(f); f.submit()
+  }
+  window.__etat = 'en cours'
+  window.__faites = 0
+  ;(async () => {
+    const vues = new Set(), all = []
+    for (const q of recherches) {
+      for (let pg = 1; pg <= 8; pg++) {
+        const r = await fetch(base + encodeURIComponent(q) + '&_pgn=' + pg, { credentials: 'include' })
+        const html = await r.text()
+        if (/signin\.ebay/.test(html) && !/srp-results/.test(html)) { window.__etat = 'erreur : connexion eBay demandée'; return }
+        const doc = new DOMParser().parseFromString(html, 'text/html')
+        if (r.status === 403 || (!doc.querySelector('.srp-results') && /Error Page|robot/i.test(html))) {
+          window.__etat = 'erreur : eBay bloque les recherches, envoi des ' + all.length + ' ventes déjà lues'
+          envoyer(all, true)
+          return
+        }
+        const v = lire(doc)
+        for (const x of v) {
+          const k = (gradee ? q + '|' : '') + x.titre + '|' + x.prix + '|' + x.date
+          if (!vues.has(k)) { vues.add(k); all.push({ ...x, recherche: q }) }
+        }
+        window.__etat = q + ' page ' + pg + ' : ' + all.length
+        await new Promise((r) => setTimeout(r, 2500))
+        if (v.length < 200) break
+      }
+      window.__faites++
+    }
+    window.__etat = 'envoi ' + all.length
+    envoyer(all)
   })()
   return 'lancé'
 })()

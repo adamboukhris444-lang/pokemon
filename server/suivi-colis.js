@@ -10,7 +10,14 @@
 // Un même numéro peut servir à plusieurs ventes (un lot part dans un seul
 // colis) : le colis est suivi une fois, les ventes qui le portent sont prévenues.
 //
-// Clé : LAPOSTE_OKAPI_KEY (developer.laposte.fr, API « Suivi », offre gratuite).
+// Clés :
+//   LAPOSTE_OKAPI_KEY (developer.laposte.fr, API « Suivi », offre gratuite) ;
+//   SHIP24_API_KEY (ship24.com, « Tracking API » facturée par colis, 10 colis
+//   par mois en gratuit) pour les autres transporteurs : Mondial Relay, Colis
+//   Privé, Relais Colis, UPS, DHL, GLS… Un numéro que La Poste ne reconnaît pas
+//   passe à Ship24, qui trouve lui-même le transporteur. Le colis n'y est créé
+//   qu'une fois (c'est ce qui est compté), les vérifications suivantes relisent
+//   ses résultats sans rien consommer.
 // Sans clé, rien n'est interrogé et les numéros restent affichés tels quels.
 import { Router } from 'express'
 import { pool } from './db.js'
@@ -22,6 +29,9 @@ export const suiviColisRouter = Router()
 
 const URL_LAPOSTE = 'https://api.laposte.fr/suivi/v2/idships'
 const cle = () => String(process.env.LAPOSTE_OKAPI_KEY || '').trim()
+const URL_SHIP24 = 'https://api.ship24.com/public/v1'
+const cleShip24 = () => String(process.env.SHIP24_API_KEY || '').trim()
+const actif = () => Boolean(cle() || cleShip24())
 
 // Rythme des vérifications : plus serré avant le premier scan (c'est lui qu'on
 // attend), plus lâche ensuite. Au-delà de 30 jours, le colis n'est plus suivi.
@@ -52,6 +62,7 @@ export async function ensureSuiviColisTables() {
       prochaine_verif_at timestamptz NOT NULL DEFAULT now(),
       created_at         timestamptz NOT NULL DEFAULT now()
     );
+    ALTER TABLE colis_suivi ADD COLUMN IF NOT EXISTS ship24_cree boolean NOT NULL DEFAULT false;
     CREATE INDEX IF NOT EXISTS colis_suivi_prochaine_idx ON colis_suivi(prochaine_verif_at)
       WHERE statut NOT IN ('livre', 'retour', 'non_suivi', 'abandonne');
   `)
@@ -102,6 +113,65 @@ export async function interrogerLaPoste(numero) {
   return { trouve: true, produit: s.product || null, evenements, final: Boolean(s.isFinal) }
 }
 
+// ── Ship24 (autres transporteurs) ────────────────────────────────────────────
+
+// Noms affichés des transporteurs les plus courants (code Ship24 → nom).
+const NOMS_TRANSPORTEURS = {
+  'fr-mondial-relay': 'Mondial Relay', 'mondial-relay': 'Mondial Relay', 'fr-colis-prive': 'Colis Privé', 'colis-prive': 'Colis Privé',
+  'fr-relais-colis': 'Relais Colis', 'relais-colis': 'Relais Colis', ups: 'UPS', 'dhl-express': 'DHL', dhl: 'DHL', 'dhl-parcel': 'DHL',
+  gls: 'GLS', 'gls-fr': 'GLS', 'fr-gls': 'GLS', 'dpd-fr': 'DPD', dpd: 'DPD', 'fr-chronopost': 'Chronopost', chronopost: 'Chronopost',
+  'fr-colissimo': 'Colissimo', 'la-poste-colissimo': 'Colissimo', fedex: 'FedEx', 'amazon-shipping': 'Amazon', vinted: 'Vinted Go',
+}
+const nomTransporteur = (code) => NOMS_TRANSPORTEURS[code] || null
+
+// Étapes Ship24 (statusMilestone) → statuts du site, et un code pour le message
+// « à retirer en point relais » (comme AG1 chez La Poste).
+function statutShip24(e) {
+  const m = e?.statusMilestone, code = String(e?.statusCode || '')
+  if (/return/.test(code)) return 'retour'
+  if (m === 'delivered') return 'livre'
+  if (m === 'out_for_delivery' || m === 'available_for_pickup') return 'distribution'
+  if (m === 'failed_attempt' || m === 'exception') return 'probleme'
+  if (m === 'in_transit') return 'en_route'
+  return 'attente' // pending, info_received : étiquette créée, pas encore remis
+}
+
+const lireShip24 = (data) => {
+  const t = data?.data?.trackings?.[0]
+  if (!t) return { trouve: false }
+  const evenements = (t.events || [])
+    .map((e) => ({
+      code: e.statusMilestone === 'available_for_pickup' ? 'AG1' : (e.statusCode || e.statusMilestone || null),
+      libelle: [e.status, e.location].filter(Boolean).join(' – '),
+      date: e.occurrenceDatetime || e.datetime || null,
+      statut: statutShip24(e),
+      transporteur: e.courierCode || null,
+    }))
+    .sort((a, b) => new Date(b.date) - new Date(a.date))
+  const codes = [...(t.shipment?.courierCode || []), ...evenements.map((e) => e.transporteur)].filter(Boolean)
+  const nom = codes.map(nomTransporteur).find(Boolean) || null
+  const final = t.shipment?.statusMilestone === 'delivered'
+  return { trouve: evenements.length > 0, produit: nom, evenements, final }
+}
+
+// Crée le colis chez Ship24 (une fois : c'est ce qui est compté) ou relit ses
+// résultats. Renvoie la même forme que interrogerLaPoste.
+export async function interrogerShip24(numero, dejaCree) {
+  const headers = { Authorization: `Bearer ${cleShip24()}`, 'Content-Type': 'application/json', Accept: 'application/json' }
+  const r = dejaCree
+    ? await fetch(`${URL_SHIP24}/trackers/search/${encodeURIComponent(numero)}/results`, { headers, signal: AbortSignal.timeout(20000) })
+    : await fetch(`${URL_SHIP24}/trackers/track`, {
+      method: 'POST', headers, body: JSON.stringify({ trackingNumber: numero, destinationCountryCode: 'FR' }), signal: AbortSignal.timeout(20000),
+    })
+  const data = await r.json().catch(() => ({}))
+  if (r.status === 401 || r.status === 403) throw new Error(`accès refusé par Ship24 (${r.status}) : clé à vérifier`)
+  if (r.status === 402 || r.status === 429) return { quota: true, message: data?.errors?.[0]?.message || 'quota Ship24 atteint' }
+  if (r.status === 404) return { trouve: false, cree: dejaCree }
+  if (r.status === 400 || r.status === 422) return { invalide: true, message: data?.errors?.[0]?.message || 'numéro refusé par Ship24' }
+  if (!r.ok) throw new Error(`Ship24 a répondu ${r.status}`)
+  return { ...lireShip24(data), cree: true }
+}
+
 // ── Mise à jour d'un colis et notifications ──────────────────────────────────
 
 // Ventes qui portent ce numéro, avec le sens du trajet.
@@ -119,23 +189,26 @@ async function admins() {
 }
 
 // Message à envoyer pour un palier franchi, selon le trajet. null : rien à dire.
+const parQui = (colis) => colis.transporteur === 'ship24' ? (colis.produit || 'le transporteur') : 'La Poste'
+
 function messagePour(palier, sens, colis, numero) {
-  const quoi = colis.produit ? `${colis.produit} n° ${numero}` : `n° ${numero}`
+  const qui = parQui(colis)
+  const quoi = colis.produit && colis.transporteur !== 'ship24' ? `${colis.produit} n° ${numero}` : `n° ${numero}`
   const detail = colis.libelle ? ` (${colis.libelle})` : ''
   if (sens === 'vendeur') {
     return {
-      scan: `Colis pris en charge par La Poste (${quoi}) : il est en route vers le centre de vérification PokeStars.`,
-      probleme: `La Poste signale un souci sur le colis envoyé au centre de vérification${detail}. Vendeur : vérifie le suivi ${numero} et contacte La Poste si besoin.`,
+      scan: `Colis pris en charge par ${qui} (${quoi}) : il est en route vers le centre de vérification PokeStars.`,
+      probleme: `${qui[0].toUpperCase() + qui.slice(1)} signale un souci sur le colis envoyé au centre de vérification${detail}. Vendeur : vérifie le suivi ${numero} et contacte ${qui} si besoin.`,
       livre: 'Colis livré au centre de vérification PokeStars : il va être ouvert et contrôlé sous caméra.',
       retour: `Le colis envoyé au centre de vérification est retourné au vendeur${detail}.`,
     }[palier] || null
   }
   return {
-    scan: `Ton colis a été pris en charge par La Poste (${quoi}). Il est en route !`,
+    scan: `Ton colis a été pris en charge par ${qui} (${quoi}). Il est en route !`,
     distribution: colis.code === 'AG1'
-      ? `Ton colis t'attend au bureau de poste ou en point de retrait${detail}. Pense à le retirer avant la fin du délai de garde.`
+      ? `Ton colis t'attend ${colis.transporteur === 'ship24' ? 'en point relais' : 'au bureau de poste ou en point de retrait'}${detail}. Pense à le retirer avant la fin du délai de garde.`
       : 'Ton colis est en cours de livraison aujourd\'hui.',
-    probleme: `La Poste signale un souci de livraison${detail}. PokeStars suit le colis et revient vers toi si besoin.`,
+    probleme: `${qui[0].toUpperCase() + qui.slice(1)} signale un souci de livraison${detail}. PokeStars suit le colis et revient vers toi si besoin.`,
     livre: 'Ton colis a été livré ! Filme son ouverture en une seule prise, puis confirme la réception dans tes achats.',
     retour: `Le colis est retourné au centre PokeStars${detail}. Nous revenons vers toi.`,
   }[palier] || null
@@ -163,19 +236,37 @@ async function annoncer(colis, palier) {
   }
 }
 
-// Interroge La Poste pour un colis, enregistre ce qui a changé et prévient.
+// Numéro plausible pour un transporteur : on n'use pas le quota Ship24 sur une faute de frappe.
+const numeroPlausible = (n) => /^[A-Z0-9]{8,40}$/i.test(String(n || '').replace(/[\s-]/g, ''))
+
+// Interroge La Poste (ou Ship24) pour un colis, enregistre ce qui a changé et prévient.
 export async function actualiserColis(numero) {
   const { rows: [c] } = await pool.query('SELECT * FROM colis_suivi WHERE numero = $1', [numero])
   if (!c) return null
   const age = Date.now() - new Date(c.created_at).getTime()
+  const nonSuivi = async (message) => {
+    const { rows: [u] } = await pool.query(
+      `UPDATE colis_suivi SET statut = 'non_suivi', erreur = $2, derniere_verif_at = now() WHERE numero = $1 RETURNING *`, [numero, message])
+    return u
+  }
   try {
-    const r = await interrogerLaPoste(numero)
-    if (r.invalide) {
-      // Pas un numéro La Poste (Mondial Relay, Relais Colis…) : pas de suivi auto.
-      const { rows: [u] } = await pool.query(
-        `UPDATE colis_suivi SET statut = 'non_suivi', erreur = $2, derniere_verif_at = now() WHERE numero = $1 RETURNING *`,
-        [numero, r.message || 'numéro non reconnu par La Poste'])
-      return u
+    let r
+    if (c.transporteur === 'ship24') {
+      r = await interrogerShip24(numero, c.ship24_cree)
+    } else {
+      r = cle() ? await interrogerLaPoste(numero) : { invalide: true, message: 'suivi La Poste non configuré' }
+      if (r.invalide) {
+        // Pas un numéro La Poste (Mondial Relay, Relais Colis…) : Ship24 s'il est configuré.
+        if (!cleShip24() || !numeroPlausible(numero)) return nonSuivi(r.message || 'numéro non reconnu par La Poste')
+        await pool.query(`UPDATE colis_suivi SET transporteur = 'ship24' WHERE numero = $1`, [numero])
+        c.transporteur = 'ship24'
+        r = await interrogerShip24(numero, false)
+      }
+    }
+    if (c.transporteur === 'ship24') {
+      if (r.cree && !c.ship24_cree) { await pool.query('UPDATE colis_suivi SET ship24_cree = true WHERE numero = $1', [numero]); c.ship24_cree = true }
+      if (r.quota) return nonSuivi(`Ship24 : ${r.message} (offre gratuite : 10 colis par mois)`)
+      if (r.invalide) return nonSuivi(r.message)
     }
     if (!r.trouve) {
       // Pas encore connu : souvent juste avant le dépôt. On réessaie, puis on abandonne.
@@ -187,8 +278,9 @@ export async function actualiserColis(numero) {
       return u
     }
     const dernier = r.evenements[0] || {}
-    let statut = statutDuCode(dernier.code)
-    const scanne = r.evenements.some((e) => statutDuCode(e.code) !== 'attente')
+    const statutDe = (e) => e.statut || statutDuCode(e.code)
+    let statut = statutDe(dernier)
+    const scanne = r.evenements.some((e) => statutDe(e) !== 'attente')
     if (statut === 'en_route' && r.final) statut = 'livre'
     const termine = statut === 'livre' || statut === 'retour'
     const abandon = !termine && age > ABANDON_JOURS * 24 * 3600 * 1000
@@ -234,13 +326,13 @@ async function relancerSiBesoin(c) {
     if (v.sens === 'vendeur') {
       await notifier(pool, v.vendeur_id, {
         type: 'colis',
-        texte: `« ${v.nom} » : La Poste n'a toujours pas scanné le colis ${c.numero}. As-tu bien déposé le colis ? Vérifie aussi le numéro saisi.`,
+        texte: `« ${v.nom} » : ${parQui(c)} n'a toujours pas scanné le colis ${c.numero}. As-tu bien déposé le colis ? Vérifie aussi le numéro saisi.`,
         lien: '/vendeur',
       })
     }
   }
   for (const id of await admins()) {
-    await notifier(pool, id, { type: 'colis', texte: `Colis ${c.numero} : aucun scan La Poste depuis 48 h.`, lien: '/verifications' })
+    await notifier(pool, id, { type: 'colis', texte: `Colis ${c.numero} : aucun scan (${parQui(c)}) depuis 48 h.`, lien: '/verifications' })
   }
 }
 
@@ -250,7 +342,7 @@ export async function suivreColis(numero) {
   if (!numero) return
   try {
     await pool.query('INSERT INTO colis_suivi (numero) VALUES ($1) ON CONFLICT DO NOTHING', [numero])
-    if (cle()) actualiserColis(numero).catch((err) => console.error('[suivi colis]', err.message))
+    if (actif()) actualiserColis(numero).catch((err) => console.error('[suivi colis]', err.message))
   } catch (err) { console.error('[suivi colis]', err.message) }
 }
 
@@ -258,7 +350,7 @@ export async function suivreColis(numero) {
 
 let enCours = false
 async function tour() {
-  if (enCours || !cle()) return
+  if (enCours || !actif()) return
   enCours = true
   try {
     const { rows } = await pool.query(
@@ -275,7 +367,7 @@ let planifie = false
 function planifier() {
   if (planifie) return
   planifie = true
-  if (!cle()) { console.log('[suivi colis] LAPOSTE_OKAPI_KEY absente : suivi automatique des colis désactivé'); return }
+  if (!actif()) { console.log('[suivi colis] ni LAPOSTE_OKAPI_KEY ni SHIP24_API_KEY : suivi automatique des colis désactivé'); return }
   setTimeout(tour, 20 * 1000).unref()
   setInterval(tour, 10 * MINUTE).unref()
 }
@@ -301,14 +393,14 @@ suiviColisRouter.get('/api/ventes/:id/suivi-colis', authMiddleware, async (req, 
       if (!numero) return null
       if (!c) return { numero, statut: 'attente', evenements: [] }
       return {
-        numero, statut: c.statut, produit: c.produit, premier_scan_at: c.premier_scan_at, livre_at: c.livre_at,
+        numero, statut: c.statut, produit: c.produit, transporteur: c.transporteur, premier_scan_at: c.premier_scan_at, livre_at: c.livre_at,
         derniere_verif_at: c.derniere_verif_at,
         libelle: detail ? c.libelle : null,
         evenements: detail ? c.evenements : [],
       }
     }
     res.json({
-      actif: Boolean(cle()),
+      actif: actif(),
       vendeur: vue(v.suivi_vendeur, true),
       acheteur: vue(v.suivi_acheteur, role !== 'vendeur'),
     })

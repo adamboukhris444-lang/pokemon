@@ -255,8 +255,10 @@ async function releves(ids, gradation = null) {
 // référence (pondération selon le nombre de ventes).
 export const VENTES_FIABLES = ebay.DERNIERES_VENTES
 // Extensions dont le prix d'une carte suit d'abord ses ventes eBay (voir prixCartes).
-// Règne Delta (me06), 30ᵉ Anniversaire (30th) et sa Collection Classique (30th-c).
-const SETS_COTES_SUR_VENTES = /^(me06|30th)-/
+// Tout le bloc Méga-Évolution (me01 à me06, dont Héros Transcendants me02.5),
+// 30ᵉ Anniversaire (30th) et sa Collection Classique (30th-c), demande de
+// l'utilisateur. Les promos (mep) et énergies (mee) restent sur Cardmarket.
+const SETS_COTES_SUR_VENTES = /^(me\d+(\.\d+)?|30th)-/
 
 // Prix des offres Première édition et Édition 2 d'un relevé, quand il a des
 // offres Première édition ; null sinon.
